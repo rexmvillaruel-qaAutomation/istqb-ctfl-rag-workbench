@@ -1,88 +1,114 @@
-# ISTQB CTFL v4.0.1 RAG Study & Exam Workbench
+# ISTQB CTFL v4.0.1 RAG Study Workbench
 
-A strict, zero-hallucination Retrieval-Augmented Generation (RAG) study workbench designed to help QA professionals review the official **ISTQB Certified Tester Foundation Level (CTFL) Syllabus v4.0.1** verbatim and practice with official-style multiple-choice exams grounded **100% in the uploaded PDF**.
+A local, dual-window **Retrieval-Augmented Generation (RAG)** study workbench and practice exam simulator designed to stay strictly grounded in the official 78-page **ISTQB Certified Tester Foundation Level (CTFL) v4.0.1** syllabus.
+
+Built to eliminate AI hallucinations when studying technical standards—pairing a 100% verbatim syllabus reviewer with an interactive, source-verified question generator.
+
+> **Status:** Currently running **locally** while additional features are being built and workflows are refined (not publicly deployed yet).
 
 ---
 
-## Key Engineering Highlights
+## Key Features
 
-### 1. Structure-Aware PDF Parsing & Chunking (Calibrated to v4.0.1)
-Standard fixed-size chunking splits Learning Objectives, numbered principles, and cross-page sentences mid-thought. This pipeline uses PyMuPDF (`fitz`) calibrated directly to the exact geometry and typography of the 78-page ISTQB CTFL v4.0.1 syllabus:
-* **101 Sections Mapped 1-to-1:** Accurately reconstructs split-font 16pt Chapter/Appendix headings, 14pt section headers, and 12pt sub-sections matching the official Table of Contents.
-* **64/64 Learning Objectives Intact:** Isolates 10pt Bold chapter-table LO group labels so they never hijack real headings, keeping every `FL-X.Y.Z` (`K1`–`K3`) Learning Objective indivisible.
-* **0 Header/Footer Leaks:** Calibrated portrait and landscape margin bands (including Appendix B) eliminate running headers and page footers cleanly.
-* **Cross-Page & Hyphen Repair:** Seamless sentence continuation joins across page breaks and hyphen-aware line joins (e.g., `risk-based`).
-* **Exam Scope Isolation:** Scopes examinable `FL-X.Y.Z` metadata strictly to Chapters 1–6 (excluding Appendix C errata diffs).
-
-### 2. Strict Anti-Hallucination Guardrails
-* **Single Source of Truth:** All external knowledge and web search are disabled. Queries run with `temperature: 0.0` against retrieved syllabus chunks only.
-* **Quote Verification Gate:** Every generated practice question must return an `exact_source_quote` and `page_number`. The backend programmatically verifies that the quote exists inside the retrieved chunk before displaying the question.
-* **Verbatim Reviewer Mode:** The left pane renders unmodified PDF text directly—zero paraphrasing or summarizing of official definitions.
-
-### 3. Dual-Window Study Interface
-* **Left Window — Verbatim Syllabus Reviewer:** Hierarchical chapter/section tree, search, exact page citations, and clearly highlighted Learning Objectives (`FL-X.Y.Z`).
-* **Right Window — Official-Style Practice Exam Simulator:**
-  * **Practice Mode:** Immediate feedback with full breakdowns for the correct answer **and every distractor**, backed by exact PDF quotes.
-  * **Mock Exam Mode:** Timed 60-minute, 40-question simulation with a 65% (26/40) passing score indicator.
-  * **Targeted Drills:** Filter by Scope (Section / Chapter / Full Syllabus), Question Count, and Cognitive Level (`K1`, `K2`, `K3`).
-  * **Missed LO Tracker:** Persists missed `FL-` codes locally for one-click retest drills.
+- **Structure-Aware Chunking:** Preserves complete syllabus sections, Learning Objectives (`FL-X.X.X`), and K-levels (K1–K3) without splitting sentences across page breaks, including landscape appendices.
+- **Dual-Window Verbatim UI:** Side-by-side layout featuring:
+  - **Left Window:** 100% verbatim syllabus reviewer with section navigation and full-text search.
+  - **Right Window:** Official-style practice exam simulator supporting chapter drills, K-level filtering, and mock exams.
+- **Zero-Hallucination Verification:** Every generated question passes an exact source-quote check (`exact_source_quote`) against the retrieved PDF chunk before appearing on screen.
+- **Active Recall & Missed LO Tracker:** Persists wrong answers and missed Learning Objectives for targeted retesting.
+- **Non-Destructive Key-Term Highlighting:** Visual `Highlights: ON / OFF` toggle in the reviewer that highlights high-yield ISTQB terminology and missed-LO quotes without altering the underlying verbatim text.
 
 ---
 
 ## Tech Stack
-* **Frontend:** Next.js (App Router), React, TypeScript, Tailwind CSS
-* **Backend:** FastAPI (Python 3.11+)
-* **PDF Parsing & RAG:** PyMuPDF (`fitz`), FAISS local vector store, LLM API (`GEMINI_API_KEY` or `OPENAI_API_KEY`)
-* **Testing:** `pytest` regression suite covering chunking integrity, quote verification, and end-to-end API routes.
+
+- **Frontend:** Next.js, React, TypeScript, Tailwind CSS
+- **Backend:** FastAPI (Python), SQLite, Pydantic
+- **RAG & Vector Store:** FAISS, Gemini embeddings (`gemini-embedding-001`)
+- **LLM:** Google Gemini (`gemini-3.5-flash-lite`, temperature `0.0`)
+- **Testing:** `pytest` regression suite for pipeline verification
+- **Development Workflow:** Accelerated with Google Antigravity
 
 ---
 
-## Local Setup (Windows)
+## Local Setup
 
-### 1. Clone the Repository
-```cmd
-git clone https://github.com/rexmvillaruel-qaAutomation/istqb-ctfl-rag-workbench.git
-cd istqb-ctfl-rag-workbench
+### Prerequisites
+- Python 3.11+
+- Node.js 18+
+- A Google Gemini API key (or compatible OpenAI endpoint)
+
+### 1. Backend Setup (`backend/`)
+```bash
+cd backend
+python -m venv .venv
+.\.venv\Scripts\activate
+pip install -r requirements.txt
 ```
 
-### 2. Configure the Backend (Terminal 1)
-Copy the environment template and add your API key (`GEMINI_API_KEY` or `OPENAI_API_KEY`):
-```cmd
-copy backend\.env.example backend\.env
+Create `backend/.env` and configure your keys:
+```env
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_EMBEDDING_MODEL=gemini-embedding-001
+EMBEDDING_PROVIDER=gemini
+
+CHUNK_TARGET_TOKENS=1100
+CHUNK_MAX_TOKENS=1250
+CHUNK_OVERLAP_TOKENS=200
+
+BACKEND_HOST=127.0.0.1
+BACKEND_PORT=8000
+CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 ```
-*(Note: PDF upload, verbatim browsing, and local FAISS search work even before adding an API key. A key is only required for generating practice questions.)*
 
 Start the FastAPI server:
-```cmd
-cd backend
+```bash
 .\.venv\Scripts\uvicorn.exe app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-### 3. Configure & Start the Frontend (Terminal 2)
-Open a second terminal from the project root:
-```cmd
+### 2. Frontend Setup (`frontend/`)
+Open a second terminal:
+```bash
 cd frontend
+npm install
 copy .env.example .env.local
 npm run dev
 ```
 
-### 4. Upload Your Syllabus PDF
-1. Open **`http://localhost:3000`** in your browser.
-2. Click **Upload Official Syllabus PDF** in the left panel.
-3. Select your local copy of `ISTQB_CTFL_Syllabus_v4.0.1.pdf`.
+Open `http://localhost:3000` in your browser, upload your official **ISTQB CTFL v4.0.1 PDF**, and start reviewing.
 
 ---
 
-## Running Verification Tests
-To verify the PDF parser, chunker, anti-hallucination quote verifier, and FastAPI endpoints:
-```cmd
-cd backend
-.\.venv\Scripts\pytest.exe -v
+## Running Tests
+
+From the `backend/` folder:
+```bash
+.\.venv\Scripts\pytest.exe
 ```
 
 ---
 
-## Repository Hygiene & Copyright Notice
-This repository does **not** include the copyrighted ISTQB CTFL Syllabus PDF, local vector indexes, or API keys. Ensure `.env`, `backend/uploads/*.pdf`, `faiss_index/`, and local study databases remain excluded via `.gitignore` before committing.
+## Roadmap
 
-*(Built for personal exam preparation and QA/AI engineering portfolio demonstration.)*
+- Multi-syllabus support with dynamic LO regex and isolated vector store namespaces for other ISTQB certifications (e.g., **CT-AI**, **CT-GenAI**).
+- Enhanced scenario-based K2/K3 question generation with stem deduplication.
+- Public deployment option once core features are finalized.
+
+---
+
+## Author
+
+**Rex Melvin Villaruel**  
+Original Concept, Architecture & Developer  
+- GitHub: [@rexmvillaruel-qaAutomation](https://github.com/rexmvillaruel-qaAutomation)  
+- Email: villaruelrexmelvin@gmail.com
+
+---
+
+## License
+
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+
+> *Disclaimer: The official ISTQB® CTFL v4.0.1 Syllabus PDF is **not** included in this repository. Users must supply their own legally obtained copy for local indexing.*
