@@ -285,6 +285,12 @@ class VerifyAnswerResponse(BaseModel):
     summary: ExamScoreSummary
 
 
+class MissedQuote(BaseModel):
+    quote: str
+    page_number: int | None = None
+    section_id: str | None = None
+
+
 class MissedLORecord(BaseModel):
     lo_code: str
     k_level: str
@@ -297,6 +303,7 @@ class MissedLORecord(BaseModel):
     missed_count: int
     consecutive_correct: int
     needs_review: bool
+    missed_quotes: list[MissedQuote] = Field(default_factory=list)
     last_missed_at: str | None = None
     last_attempted_at: str | None = None
 

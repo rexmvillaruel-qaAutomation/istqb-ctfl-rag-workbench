@@ -421,7 +421,7 @@ def verify_answer(req: VerifyAnswerRequest) -> VerifyAnswerResponse:
             if q["lo_code"] and q["lo_code"] != "N/A" and q["lo_code"] not in newly_missed_los:
                 newly_missed_los.append(q["lo_code"])
 
-        # Persist LO performance in SQLite
+        # Persist LO performance (and missed exact_source_quote) in SQLite
         db.record_lo_attempt(
             lo_code=q["lo_code"],
             is_correct=is_correct,
@@ -429,6 +429,8 @@ def verify_answer(req: VerifyAnswerRequest) -> VerifyAnswerResponse:
             chapter=q["chapter"],
             section_id=q["section_id"],
             section_title=q["section_title"],
+            exact_source_quote=q["exact_source_quote"],
+            page_number=q["page_number"],
         )
 
         # Aggregate chapter & K-level score breakdowns

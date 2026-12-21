@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   FileText,
+  Highlighter,
   Loader2,
   PanelLeftClose,
   PanelLeftOpen,
@@ -45,47 +46,290 @@ interface SyllabusReviewerProps {
 const LO_LINE_REGEX = /^(FL-\d+\.\d+(?:\.\d+)?)\s*\((K[1-3])\)\s*(.*)$/;
 const BULLET_LINE_REGEX = /^([•●▪◦○■□➢➤▸–—\-*]|\d+\)|\([a-z0-9]\))\s+(.*)$/;
 
+/**
+ * High-yield ISTQB CTFL v4.0.1 glossary & syllabus terms/phrases for client-side visual
+ * highlighting. Matched non-destructively at render time without modifying verbatim text.
+ */
+const ISTQB_KEY_TERM_PATTERNS: string[] = [
+  "acceptance test-driven development",
+  "behavior-driven development",
+  "test-driven development",
+  "software development lifecycle",
+  "component integration testing",
+  "system integration testing",
+  "non-functional testing",
+  "experience-based test techniques?",
+  "black-box test techniques?",
+  "white-box test techniques?",
+  "collaboration-based test approach(?:es)?",
+  "absence-of-defect fallacy",
+  "absence-of-errors fallacy",
+  "independence of testing",
+  "boundary value analysis",
+  "equivalence partitioning",
+  "decision table testing",
+  "state transition testing",
+  "checklist-based testing",
+  "configuration management",
+  "three-point estimation",
+  "test completion reports?",
+  "test progress reports?",
+  "confirmation testing",
+  "whole team approach",
+  "root cause analysis",
+  "acceptance criteria",
+  "acceptance testing",
+  "maintenance testing",
+  "exploratory testing",
+  "regression testing",
+  "functional testing",
+  "black-box testing",
+  "white-box testing",
+  "component testing",
+  "integration testing",
+  "statement coverage",
+  "statement testing",
+  "exhaustive testing",
+  "risk-based testing",
+  "quality assurance",
+  "defect clustering",
+  "defect management",
+  "pesticide paradox",
+  "definition of ready",
+  "definition of done",
+  "testing quadrants",
+  "branch coverage",
+  "branch testing",
+  "dynamic testing",
+  "static analysis",
+  "static testing",
+  "quality control",
+  "system testing",
+  "informal reviews?",
+  "technical reviews?",
+  "formal reviews?",
+  "impact analysis",
+  "risk assessment",
+  "risk mitigation",
+  "risk analysis",
+  "risk control",
+  "test monitoring",
+  "test completion",
+  "test automation",
+  "test procedures?",
+  "test objectives?",
+  "test conditions?",
+  "test strategy",
+  "test approach",
+  "test planning",
+  "test control",
+  "test pyramid",
+  "entry criteria",
+  "exit criteria",
+  "planning poker",
+  "defect reports?",
+  "coverage items?",
+  "error guessing",
+  "early testing",
+  "project risks?",
+  "product risks?",
+  "shift-left",
+  "shift left",
+  "root causes?",
+  "verification",
+  "traceability",
+  "retrospectives?",
+  "walkthroughs?",
+  "inspections?",
+  "test objects?",
+  "test scripts?",
+  "test levels?",
+  "test basis",
+  "test cases?",
+  "test types?",
+  "test tools?",
+  "test plans?",
+  "test data",
+  "risk level",
+  "user stor(?:y|ies)",
+  "validation",
+  "debugging",
+  "testware",
+  "anomal(?:y|ies)",
+  "baselines?",
+  "failures?",
+  "defects?",
+  "errors?",
+];
+
+// Single precompiled longest-match-first regex for lightweight client-side term highlighting
+const ISTQB_KEY_TERMS_REGEX = new RegExp(
+  `\\b(${[...ISTQB_KEY_TERM_PATTERNS]
+    .sort((a, b) => b.length - a.length)
+    .join("|")})\\b`,
+  "gi"
+);
+
+interface MissedQuoteItem {
+  quote: string;
+  loCode: string;
+}
+
+interface HighlightSpan {
+  start: number;
+  end: number;
+  kind: "jump" | "missed" | "term";
+  title?: string;
+}
+
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function renderWithHighlight(
-  text: string,
-  highlightQuote: string | null
-): React.ReactNode {
-  if (!highlightQuote || highlightQuote.trim().length < 8) {
-    return text;
-  }
+function buildFlexibleQuoteRegex(quote: string): RegExp | null {
+  const trimmed = quote.trim().replace(/^["'“‘]+|["'”’]+$/g, "");
+  if (trimmed.length < 8) return null;
 
-  const trimmed = highlightQuote.trim().replace(/^["']|["']$/g, "");
-  // Build whitespace-flexible regex so exact verbatim quote matches cleanly across punctuation/spaces
   const tokens = trimmed
     .split(/\s+/)
     .filter(Boolean)
-    .map(escapeRegExp);
-  if (tokens.length === 0) return text;
+    .map((tok) =>
+      escapeRegExp(tok)
+        .replace(/['’‘]/g, "['’‘]")
+        .replace(/["“”]/g, '["“”]')
+        .replace(/[-–—]/g, "[-–—]")
+    );
+  if (tokens.length === 0) return null;
 
   try {
-    const pattern = new RegExp(`(${tokens.join("\\s+")})`, "i");
-    const parts = text.split(pattern);
-    if (parts.length <= 1) return text;
-
-    return parts.map((part, idx) =>
-      idx % 2 === 1 ? (
-        <mark
-          key={idx}
-          data-highlight-anchor="true"
-          className="verbatim-quote-highlight text-charcoal-950"
-        >
-          {part}
-        </mark>
-      ) : (
-        <React.Fragment key={idx}>{part}</React.Fragment>
-      )
-    );
+    return new RegExp(tokens.join("\\s+"), "gi");
   } catch {
+    return null;
+  }
+}
+
+/**
+ * Non-destructive verbatim text highlighter.
+ * Guarantees 100% verbatim fidelity: every rendered segment is an exact `text.slice(a, b)`
+ * of the original PDF prose, with zero mutation, truncation, or overlapping marks.
+ * When `highlightsEnabled` is false, returns the plain verbatim string directly.
+ */
+function renderVerbatimText(
+  text: string,
+  highlightsEnabled: boolean,
+  jumpQuote: string | null,
+  missedQuotes: MissedQuoteItem[]
+): React.ReactNode {
+  if (!highlightsEnabled || !text) {
     return text;
   }
+
+  const claimed: HighlightSpan[] = [];
+
+  function tryClaim(start: number, end: number, kind: HighlightSpan["kind"], title?: string) {
+    if (end <= start) return;
+    for (const existing of claimed) {
+      if (start < existing.end && end > existing.start) {
+        return; // Higher-priority span already covers this character range
+      }
+    }
+    claimed.push({ start, end, kind, title });
+  }
+
+  // Priority 1: Explicit citation jump from Exam Breakdown / Instructor Drawer (sage accent)
+  if (jumpQuote) {
+    const jumpRe = buildFlexibleQuoteRegex(jumpQuote);
+    if (jumpRe) {
+      let m: RegExpExecArray | null;
+      while ((m = jumpRe.exec(text)) !== null) {
+        if (m[0].length === 0) break;
+        tryClaim(m.index, m.index + m[0].length, "jump", "Cited syllabus quote");
+      }
+    }
+  }
+
+  // Priority 2: Auto-highlighted exact_source_quote sentences from Missed LOs / wrong answers (subtle amber)
+  for (const mq of missedQuotes) {
+    const mqRe = buildFlexibleQuoteRegex(mq.quote);
+    if (!mqRe) continue;
+    let m: RegExpExecArray | null;
+    while ((m = mqRe.exec(text)) !== null) {
+      if (m[0].length === 0) break;
+      tryClaim(
+        m.index,
+        m.index + m[0].length,
+        "missed",
+        `Missed LO ${mq.loCode} — review this exact syllabus sentence`
+      );
+    }
+  }
+
+  // Priority 3: High-yield ISTQB CTFL v4.0.1 key terms & phrases (soft cream/sage tint)
+  ISTQB_KEY_TERMS_REGEX.lastIndex = 0;
+  let tm: RegExpExecArray | null;
+  while ((tm = ISTQB_KEY_TERMS_REGEX.exec(text)) !== null) {
+    if (tm[0].length === 0) break;
+    tryClaim(tm.index, tm.index + tm[0].length, "term", "ISTQB CTFL v4.0.1 key term");
+  }
+
+  if (claimed.length === 0) {
+    return text;
+  }
+
+  claimed.sort((a, b) => a.start - b.start);
+
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  for (let i = 0; i < claimed.length; i++) {
+    const span = claimed[i];
+    if (span.start > cursor) {
+      nodes.push(
+        <React.Fragment key={`t-${i}`}>{text.slice(cursor, span.start)}</React.Fragment>
+      );
+    }
+
+    const slice = text.slice(span.start, span.end);
+    if (span.kind === "jump") {
+      nodes.push(
+        <mark
+          key={`m-${i}`}
+          data-highlight-anchor="true"
+          title={span.title}
+          className="verbatim-quote-highlight text-charcoal-950"
+        >
+          {slice}
+        </mark>
+      );
+    } else if (span.kind === "missed") {
+      nodes.push(
+        <mark
+          key={`m-${i}`}
+          data-missed-highlight="true"
+          title={span.title}
+          className="verbatim-missed-highlight"
+        >
+          {slice}
+        </mark>
+      );
+    } else {
+      nodes.push(
+        <mark
+          key={`m-${i}`}
+          data-term-highlight="true"
+          title={span.title}
+          className="verbatim-term-highlight"
+        >
+          {slice}
+        </mark>
+      );
+    }
+    cursor = span.end;
+  }
+
+  if (cursor < text.length) {
+    nodes.push(<React.Fragment key="t-end">{text.slice(cursor)}</React.Fragment>);
+  }
+  return nodes;
 }
 
 export function SyllabusReviewer({
@@ -112,6 +356,7 @@ export function SyllabusReviewer({
   const [searching, setSearching] = useState(false);
 
   const [localHighlight, setLocalHighlight] = useState<HighlightTarget | null>(null);
+  const [highlightsEnabled, setHighlightsEnabled] = useState<boolean>(true);
   const readerScrollRef = useRef<HTMLDivElement | null>(null);
 
   const effectiveHighlight = highlightTarget || localHighlight;
@@ -124,6 +369,43 @@ export function SyllabusReviewer({
     () => new Set(missedLOs.filter((m) => m.needs_review).map((m) => m.lo_code)),
     [missedLOs]
   );
+
+  // Collect exact_source_quote sentences from active Missed LOs for subtle amber auto-highlighting
+  const activeMissedQuotes = useMemo<MissedQuoteItem[]>(() => {
+    const items: MissedQuoteItem[] = [];
+    const seen = new Set<string>();
+    for (const lo of missedLOs) {
+      if (!lo.needs_review || !lo.missed_quotes?.length) continue;
+      for (const mq of lo.missed_quotes) {
+        const clean = mq.quote?.trim();
+        if (!clean || clean.length < 8) continue;
+        const key = clean.replace(/\s+/g, " ").toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({ quote: clean, loCode: lo.lo_code });
+      }
+    }
+    return items;
+  }, [missedLOs]);
+
+  // Count how many missed quotes appear in the currently displayed section verbatim prose
+  const matchedMissedQuoteCount = useMemo(() => {
+    if (!sectionDetail || activeMissedQuotes.length === 0) return 0;
+    const combinedText = [
+      sectionDetail.verbatim_text || "",
+      ...childDetails.map((c) => c.verbatim_text || ""),
+    ].join("\n\n");
+    if (!combinedText) return 0;
+
+    let count = 0;
+    for (const mq of activeMissedQuotes) {
+      const re = buildFlexibleQuoteRegex(mq.quote);
+      if (re && re.test(combinedText)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [sectionDetail, childDetails, activeMissedQuotes]);
 
   // Expand all chapters initially when a syllabus loads
   useEffect(() => {
@@ -200,7 +482,7 @@ export function SyllabusReviewer({
 
   // Scroll highlighted quote into view smoothly
   useEffect(() => {
-    if (!effectiveHighlight || loadingSection) return;
+    if (!effectiveHighlight || !highlightsEnabled || loadingSection) return;
     const timer = window.setTimeout(() => {
       const container = readerScrollRef.current;
       if (!container) return;
@@ -210,7 +492,7 @@ export function SyllabusReviewer({
       }
     }, 120);
     return () => window.clearTimeout(timer);
-  }, [effectiveHighlight, loadingSection, sectionDetail]);
+  }, [effectiveHighlight, highlightsEnabled, loadingSection, sectionDetail]);
 
   // Filter chapter tree by search input
   const filteredChapters = useMemo(() => {
@@ -302,7 +584,12 @@ export function SyllabusReviewer({
                     </span>
                   )}
                   <span className="font-serif text-[15px] leading-relaxed text-charcoal-900">
-                    {renderWithHighlight(loDesc, effectiveHighlight?.quote ?? null)}
+                    {renderVerbatimText(
+                      loDesc,
+                      highlightsEnabled,
+                      effectiveHighlight?.quote ?? null,
+                      activeMissedQuotes
+                    )}
                   </span>
                 </div>
               </div>
@@ -322,7 +609,12 @@ export function SyllabusReviewer({
                   {marker}
                 </span>
                 <p className="flex-1">
-                  {renderWithHighlight(content, effectiveHighlight?.quote ?? null)}
+                  {renderVerbatimText(
+                    content,
+                    highlightsEnabled,
+                    effectiveHighlight?.quote ?? null,
+                    activeMissedQuotes
+                  )}
                 </p>
               </div>
             );
@@ -335,7 +627,12 @@ export function SyllabusReviewer({
                 key={`${blockKey}-p-${idx}`}
                 className="rounded-xl border border-cream-300 bg-cream-100/70 px-4 py-2.5 font-serif text-[14.5px] leading-relaxed text-charcoal-800"
               >
-                {renderWithHighlight(para, effectiveHighlight?.quote ?? null)}
+                {renderVerbatimText(
+                  para,
+                  highlightsEnabled,
+                  effectiveHighlight?.quote ?? null,
+                  activeMissedQuotes
+                )}
               </div>
             );
           }
@@ -346,7 +643,12 @@ export function SyllabusReviewer({
               key={`${blockKey}-p-${idx}`}
               className="font-serif text-[15.5px] leading-[1.8] text-charcoal-900"
             >
-              {renderWithHighlight(para, effectiveHighlight?.quote ?? null)}
+              {renderVerbatimText(
+                para,
+                highlightsEnabled,
+                effectiveHighlight?.quote ?? null,
+                activeMissedQuotes
+              )}
             </p>
           );
         })}
@@ -419,33 +721,64 @@ export function SyllabusReviewer({
           </div>
         </div>
 
-        {/* Search Input (Instant Tree Filter + Enter for Semantic RAG Search) */}
-        <form onSubmit={handleSemanticSearch} className="relative flex-1 max-w-xs min-w-[180px]">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-charcoal-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              if (!e.target.value.trim()) setSemanticResults(null);
-            }}
-            placeholder="Search sections, FL-code, or press Enter..."
-            className="w-full rounded-lg border border-cream-300 bg-white pl-8 pr-7 py-1 text-xs text-charcoal-900 placeholder:text-charcoal-400 focus:border-sage-500 focus:outline-none focus:ring-2 focus:ring-sage-200"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery("");
-                setSemanticResults(null);
-              }}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-charcoal-400 hover:text-charcoal-700"
-              aria-label="Clear search"
+        {/* Toolbar Right: Non-Destructive Highlights Toggle + Search Input */}
+        <div className="flex items-center gap-2 flex-1 justify-end min-w-[240px]">
+          <button
+            type="button"
+            aria-pressed={highlightsEnabled}
+            onClick={() => setHighlightsEnabled((v) => !v)}
+            title={
+              highlightsEnabled
+                ? "Highlights ON (key ISTQB terms in soft sage, missed LO quotes in subtle amber). Click to show plain verbatim text."
+                : "Highlights OFF (plain verbatim text). Click to highlight key ISTQB terms and missed LO quotes."
+            }
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium shrink-0 transition-colors ${
+              highlightsEnabled
+                ? "border-sage-300 bg-sage-50 text-sage-800 hover:bg-sage-100"
+                : "border-cream-300 bg-white text-charcoal-500 hover:bg-cream-200/70 hover:text-charcoal-800"
+            }`}
+          >
+            <Highlighter className="h-3.5 w-3.5" />
+            <span>Highlights</span>
+            <span
+              className={`rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase ${
+                highlightsEnabled
+                  ? "bg-sage-200/80 text-sage-800"
+                  : "bg-cream-200 text-charcoal-500"
+              }`}
             >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </form>
+              {highlightsEnabled ? "On" : "Off"}
+            </span>
+          </button>
+
+          {/* Search Input (Instant Tree Filter + Enter for Semantic RAG Search) */}
+          <form onSubmit={handleSemanticSearch} className="relative flex-1 max-w-xs min-w-[150px]">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-charcoal-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                if (!e.target.value.trim()) setSemanticResults(null);
+              }}
+              placeholder="Search sections, FL-code, or press Enter..."
+              className="w-full rounded-lg border border-cream-300 bg-white pl-8 pr-7 py-1 text-xs text-charcoal-900 placeholder:text-charcoal-400 focus:border-sage-500 focus:outline-none focus:ring-2 focus:ring-sage-200"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery("");
+                  setSemanticResults(null);
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-charcoal-400 hover:text-charcoal-700"
+                aria-label="Clear search"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </form>
+        </div>
       </div>
 
       {/* Main Split inside Left Pane: Collapsible Chapter Tree + Verbatim Canvas */}
@@ -640,7 +973,25 @@ export function SyllabusReviewer({
                       <span className="rounded-full border border-cream-300 bg-cream-100 px-2.5 py-0.5 text-[10.5px] font-medium text-charcoal-600">
                         Exact Verbatim Text
                       </span>
-                      {effectiveHighlight && (
+                      {highlightsEnabled && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full border border-sage-200 bg-sage-50/80 px-2 py-0.5 text-[10px] font-medium text-sage-800"
+                          title="Soft sage marks highlight high-yield ISTQB CTFL v4.0.1 glossary terms"
+                        >
+                          <span className="h-2 w-2 rounded-sm bg-sage-200 border border-sage-400" />
+                          Key Terms
+                        </span>
+                      )}
+                      {highlightsEnabled && matchedMissedQuoteCount > 0 && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full border border-amberwarm-200 bg-amberwarm-50 px-2 py-0.5 text-[10px] font-semibold text-amberwarm-700"
+                          title="Subtle amber marks auto-highlight exact source quotes from your Missed LOs"
+                        >
+                          <span className="h-2 w-2 rounded-sm bg-amberwarm-100 border border-amberwarm-500" />
+                          Missed Quotes ({matchedMissedQuoteCount})
+                        </span>
+                      )}
+                      {highlightsEnabled && effectiveHighlight && (
                         <button
                           type="button"
                           onClick={() => {

@@ -391,11 +391,14 @@ def test_fastapi_endpoints_end_to_end(tmp_path: Path, monkeypatch: pytest.Monkey
     assert set(ver_data["results"][0]["option_breakdowns"].keys()) == {"A", "B", "C", "D"}
     assert "FL-1.1.2" in ver_data["summary"]["newly_missed_los"]
 
-    # 6. Missed LO tracker recorded FL-1.1.2
+    # 6. Missed LO tracker recorded FL-1.1.2 along with its exact_source_quote
     missed_resp = client.get("/missed-los")
     assert missed_resp.status_code == 200
     assert missed_resp.json()["total_missed_los"] == 1
-    assert missed_resp.json()["items"][0]["lo_code"] == "FL-1.1.2"
+    missed_item = missed_resp.json()["items"][0]
+    assert missed_item["lo_code"] == "FL-1.1.2"
+    assert len(missed_item["missed_quotes"]) == 1
+    assert "Debugging is the development activity" in missed_item["missed_quotes"][0]["quote"]
 
     # 7. Retest Missed LOs works seamlessly
     retest_resp = client.post(

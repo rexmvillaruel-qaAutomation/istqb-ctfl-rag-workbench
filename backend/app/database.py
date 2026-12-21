@@ -135,6 +135,7 @@ class WorkbenchDB:
                     missed_count INTEGER NOT NULL DEFAULT 0,
                     consecutive_correct INTEGER NOT NULL DEFAULT 0,
                     needs_review INTEGER NOT NULL DEFAULT 0,
+                    missed_quotes_json TEXT NOT NULL DEFAULT '[]',
                     last_missed_at TEXT,
                     last_attempted_at TEXT
                 );
@@ -159,6 +160,15 @@ class WorkbenchDB:
                 CREATE INDEX IF NOT EXISTS idx_lo_perf_review ON lo_performance(needs_review);
                 """
             )
+            # Non-destructive schema migration for existing SQLite databases
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(lo_performance)").fetchall()
+            }
+            if "missed_quotes_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE lo_performance ADD COLUMN missed_quotes_json TEXT NOT NULL DEFAULT '[]'"
+                )
 
     # ------------------------------------------------------------------
     # Syllabus & Sections
@@ -525,6 +535,8 @@ class WorkbenchDB:
         chapter: int,
         section_id: str,
         section_title: str,
+        exact_source_quote: str | None = None,
+        page_number: int | None = None,
     ) -> None:
         if not lo_code or lo_code == "N/A":
             return
@@ -532,6 +544,34 @@ class WorkbenchDB:
         lo_meta = self.get_lo_by_code(lo_code)
         description = lo_meta["description"] if lo_meta else ""
         now = utc_now_iso()
+        clean_quote = (exact_source_quote or "").strip()
+
+        def _merge_missed_quotes(existing_json: str | None, clear: bool) -> str:
+            if clear:
+                return "[]"
+            try:
+                quotes = json.loads(existing_json or "[]")
+                if not isinstance(quotes, list):
+                    quotes = []
+            except Exception:
+                quotes = []
+            if not is_correct and clean_quote:
+                norm_new = " ".join(clean_quote.split()).lower()
+                already = any(
+                    isinstance(q, dict)
+                    and " ".join(str(q.get("quote", "")).split()).lower() == norm_new
+                    for q in quotes
+                )
+                if not already:
+                    quotes.append(
+                        {
+                            "quote": clean_quote,
+                            "page_number": page_number,
+                            "section_id": section_id,
+                        }
+                    )
+                quotes = quotes[-12:]
+            return json.dumps(quotes, ensure_ascii=False)
 
         with self._connect() as conn:
             existing = conn.execute(
@@ -545,14 +585,16 @@ class WorkbenchDB:
                 consecutive_correct = 1 if is_correct else 0
                 needs_review = 0 if is_correct else 1
                 last_missed_at = None if is_correct else now
+                missed_quotes_json = _merge_missed_quotes("[]", clear=bool(is_correct))
 
                 conn.execute(
                     """
                     INSERT INTO lo_performance (
                         lo_code, k_level, description, chapter, section_id,
                         section_title, attempts, correct_count, missed_count,
-                        consecutive_correct, needs_review, last_missed_at, last_attempted_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        consecutive_correct, needs_review, missed_quotes_json,
+                        last_missed_at, last_attempted_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         lo_code,
@@ -566,6 +608,7 @@ class WorkbenchDB:
                         missed_count,
                         consecutive_correct,
                         needs_review,
+                        missed_quotes_json,
                         last_missed_at,
                         now,
                     ),
@@ -583,6 +626,10 @@ class WorkbenchDB:
                 else:
                     needs_review = existing["needs_review"]
                 last_missed_at = existing["last_missed_at"] if is_correct else now
+                missed_quotes_json = _merge_missed_quotes(
+                    existing["missed_quotes_json"] if "missed_quotes_json" in existing.keys() else "[]",
+                    clear=(needs_review == 0),
+                )
 
                 conn.execute(
                     """
@@ -597,6 +644,7 @@ class WorkbenchDB:
                         missed_count = ?,
                         consecutive_correct = ?,
                         needs_review = ?,
+                        missed_quotes_json = ?,
                         last_missed_at = ?,
                         last_attempted_at = ?
                     WHERE lo_code = ?
@@ -614,6 +662,7 @@ class WorkbenchDB:
                         missed_count,
                         consecutive_correct,
                         needs_review,
+                        missed_quotes_json,
                         last_missed_at,
                         now,
                         lo_code,
@@ -641,13 +690,19 @@ class WorkbenchDB:
         for row in rows:
             item = dict(row)
             item["needs_review"] = bool(item["needs_review"])
+            raw_quotes = item.pop("missed_quotes_json", "[]")
+            try:
+                parsed_quotes = json.loads(raw_quotes or "[]")
+                item["missed_quotes"] = parsed_quotes if isinstance(parsed_quotes, list) else []
+            except Exception:
+                item["missed_quotes"] = []
             out.append(item)
         return out
 
     def clear_missed_lo(self, lo_code: str) -> bool:
         with self._connect() as conn:
             cur = conn.execute(
-                "UPDATE lo_performance SET needs_review = 0 WHERE lo_code = ?",
+                "UPDATE lo_performance SET needs_review = 0, missed_quotes_json = '[]' WHERE lo_code = ?",
                 (lo_code,),
             )
             return cur.rowcount > 0

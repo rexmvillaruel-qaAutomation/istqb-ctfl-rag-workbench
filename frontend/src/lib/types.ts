@@ -228,6 +228,12 @@ export interface VerifyAnswerResponse {
   summary: ExamScoreSummary;
 }
 
+export interface MissedQuote {
+  quote: string;
+  page_number?: number | null;
+  section_id?: string | null;
+}
+
 export interface MissedLORecord {
   lo_code: string;
   k_level: string;
@@ -240,6 +246,7 @@ export interface MissedLORecord {
   missed_count: number;
   consecutive_correct: number;
   needs_review: boolean;
+  missed_quotes?: MissedQuote[];
   last_missed_at: string | null;
   last_attempted_at: string | null;
 }
