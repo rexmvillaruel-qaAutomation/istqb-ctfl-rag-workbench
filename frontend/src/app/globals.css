@@ -1,0 +1,60 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    background-color: #f8f5ef;
+    color: #1e252b;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background-color: #c8ddd0;
+    color: #151a1f;
+  }
+}
+
+/* Custom calm scrollbars matching the cream/slate/sage palette */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: #d7cebc;
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: #a89f8e;
+}
+
+/* Quote highlight pulse when jumping from exam breakdown to Reviewer */
+@keyframes sageHighlightPulse {
+  0% {
+    background-color: #c8ddd0;
+    box-shadow: 0 0 0 3px rgba(84, 125, 103, 0.25);
+  }
+  100% {
+    background-color: #e6f0ea;
+    box-shadow: 0 0 0 0 rgba(84, 125, 103, 0);
+  }
+}
+
+.verbatim-quote-highlight {
+  background-color: #e6f0ea;
+  border-bottom: 2px solid #547d67;
+  border-radius: 3px;
+  padding: 1px 3px;
+  animation: sageHighlightPulse 1.6s ease-out;
+}

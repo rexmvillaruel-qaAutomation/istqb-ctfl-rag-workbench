@@ -16,6 +16,7 @@ faiss_index/
 node_modules/
 .next/
 out/
+*.tsbuildinfo
 
 # Uploaded PDFs & Local Study Data
 backend/uploads/*.pdf
