@@ -201,6 +201,12 @@ class GenerateQuestionsRequest(BaseModel):
     mode: ExamMode = "practice"
 
 
+class SkippedQuestionItem(BaseModel):
+    section_id: str
+    page_number: int
+    reason: str
+
+
 class GenerateQuestionsResponse(BaseModel):
     exam_set_id: str
     mode: ExamMode
@@ -208,6 +214,7 @@ class GenerateQuestionsResponse(BaseModel):
     requested_count: int
     generated_count: int
     rejected_unverified_count: int = 0
+    skipped_items: list[SkippedQuestionItem] = Field(default_factory=list)
     time_limit_minutes: int | None = None
     pass_threshold_percent: float = 65.0
     pass_threshold_count: int | None = None

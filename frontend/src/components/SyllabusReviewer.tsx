@@ -31,12 +31,19 @@ interface HighlightTarget {
   nonce: number;
 }
 
+interface JumpTarget {
+  sectionId: string;
+  pageNumber?: number;
+  nonce: number;
+}
+
 interface SyllabusReviewerProps {
   syllabus: SyllabusMetadata | null;
   chapters: ChapterNode[];
   activeSectionId: string | null;
   onSelectSection: (sectionId: string) => void;
   highlightTarget: HighlightTarget | null;
+  jumpTarget?: JumpTarget | null;
   onClearHighlight: () => void;
   missedLOs: MissedLORecord[];
   llmConfigured: boolean;
@@ -338,6 +345,7 @@ export function SyllabusReviewer({
   activeSectionId,
   onSelectSection,
   highlightTarget,
+  jumpTarget = null,
   onClearHighlight,
   missedLOs,
   llmConfigured,
@@ -480,6 +488,31 @@ export function SyllabusReviewer({
     };
   }, [activeSectionId, allSectionsFlat]);
 
+  // Scroll directly to the jumped raw chunk / PDF page when "View Raw Chunk" is clicked
+  useEffect(() => {
+    if (!jumpTarget || loadingSection || !sectionDetail) return;
+    if (sectionDetail.section_id !== jumpTarget.sectionId) return;
+
+    // Ensure the section's parent chapter is expanded in the sidebar tree
+    setExpandedChapters((prev) => ({ ...prev, [sectionDetail.chapter]: true }));
+
+    const timer = window.setTimeout(() => {
+      const container = readerScrollRef.current;
+      if (!container) return;
+      if (jumpTarget.pageNumber !== undefined) {
+        const pageBlock = container.querySelector(
+          `[data-page-number="${jumpTarget.pageNumber}"]`
+        );
+        if (pageBlock) {
+          pageBlock.scrollIntoView({ behavior: "smooth", block: "start" });
+          return;
+        }
+      }
+      container.scrollTo({ top: 0, behavior: "smooth" });
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [jumpTarget, loadingSection, sectionDetail]);
+
   // Scroll highlighted quote into view smoothly
   useEffect(() => {
     if (!effectiveHighlight || !highlightsEnabled || loadingSection) return;
@@ -547,7 +580,7 @@ export function SyllabusReviewer({
       .filter(Boolean);
 
     return (
-      <div key={blockKey} className="space-y-3.5">
+      <div key={blockKey} data-page-number={pageNumber} className="space-y-3.5">
         <div className="flex items-center gap-2 pt-1">
           <span className="h-px flex-1 bg-cream-300" />
           <span className="rounded-full border border-cream-300 bg-cream-100 px-2.5 py-0.5 font-mono text-[10px] font-medium text-charcoal-500">

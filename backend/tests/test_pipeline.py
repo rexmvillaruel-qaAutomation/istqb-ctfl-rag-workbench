@@ -485,3 +485,235 @@ def test_official_istqb_ctfl_v4_0_1_pdf_integrity() -> None:
         full_lo = f"{lo['lo_code']} ({lo['k_level']}) {lo['description']}"
         assert any(full_lo in c["text"] for c in stress_core), f"LO truncated under tight split: {full_lo}"
 
+
+def test_quote_verification_retry_recovery_and_skipped_items_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify 1-retry quote recovery AND final refusal with structured skipped_items metadata."""
+    import app.main as main_mod
+
+    test_db = WorkbenchDB(db_path=tmp_path / "retry_test.sqlite")
+    test_store = SyllabusVectorStore(index_dir=tmp_path / "retry_faiss")
+    pdf_path = _create_synthetic_istqb_pdf(tmp_path / "retry_sample.pdf")
+
+    monkeypatch.setattr(main_mod, "db", test_db)
+    monkeypatch.setattr(main_mod, "vector_store", test_store)
+    monkeypatch.setattr(main_mod.settings, "embedding_provider", "local")
+    monkeypatch.setattr(main_mod.settings, "uploads_dir", tmp_path / "uploads")
+
+    client = TestClient(main_mod.app)
+    with pdf_path.open("rb") as f:
+        up_resp = client.post(
+            "/upload", files={"file": ("ISTQB_CTFL_v4.0.1.pdf", f, "application/pdf")}
+        )
+    assert up_resp.status_code == 200, up_resp.text
+
+    def _make_q(stem: str, quote: str, page: int = 4) -> dict[str, Any]:
+        return {
+            "stem": stem,
+            "lo_code": "FL-1.1.2",
+            "k_level": "K2",
+            "section_id": "1.1.2",
+            "options": {
+                "A": "Option A distinct choice",
+                "B": "Option B distinct choice",
+                "C": "Option C distinct choice",
+                "D": "Option D distinct choice",
+            },
+            "correct_option": "B",
+            "exact_source_quote": quote,
+            "page_number": page,
+            "option_breakdowns": {
+                "A": {
+                    "is_correct": False,
+                    "explanation": "Incorrect according to section 1.1.2.",
+                    "exact_source_quote": quote,
+                    "page_number": page,
+                },
+                "B": {
+                    "is_correct": True,
+                    "explanation": "Supported verbatim by section 1.1.2.",
+                    "exact_source_quote": quote,
+                    "page_number": page,
+                },
+                "C": {
+                    "is_correct": False,
+                    "explanation": "Contradicted by section 1.1.2.",
+                    "exact_source_quote": quote,
+                    "page_number": page,
+                },
+                "D": {
+                    "is_correct": False,
+                    "explanation": "Not supported by section 1.1.2.",
+                    "exact_source_quote": quote,
+                    "page_number": page,
+                },
+            },
+        }
+
+    valid_quote = "Debugging is the development activity that finds, analyzes, and fixes such defects in the code."
+    hallucinated_quote = "Debugging is strictly owned by product managers during sprint reviews."
+
+    # ------------------------------------------------------------------
+    # Path A: 1-Retry Recovery (Attempt 1 fails quote check -> Attempt 2 succeeds)
+    # ------------------------------------------------------------------
+    class RecoverOnRetryLLM:
+        def __init__(self) -> None:
+            self.prompts: list[str] = []
+
+        def generate_json(
+            self, system_prompt: str, user_prompt: str, max_tokens: int = 4096
+        ) -> Any:
+            self.prompts.append(user_prompt)
+            if len(self.prompts) == 1:
+                return {
+                    "questions": [
+                        _make_q(
+                            "Which statement defines debugging according to section 1.1.2?",
+                            hallucinated_quote,
+                            page=4,
+                        )
+                    ]
+                }
+            return {
+                "questions": [
+                    _make_q(
+                        "According to the syllabus, what is the role of debugging?",
+                        valid_quote,
+                        page=4,
+                    )
+                ]
+            }
+
+    recovery_llm = RecoverOnRetryLLM()
+    monkeypatch.setattr(main_mod, "llm_client", recovery_llm)
+
+    rec_resp = client.post(
+        "/generate-questions",
+        json={
+            "scope": "section",
+            "section_id": "1.1.2",
+            "count": 1,
+            "k_level": "K2",
+            "mode": "practice",
+        },
+    )
+    assert rec_resp.status_code == 200, rec_resp.text
+    rec_data = rec_resp.json()
+    assert len(recovery_llm.prompts) == 2  # Initial attempt + exactly 1 retry
+    assert "WORD-FOR-WORD" in recovery_llm.prompts[1]
+    assert valid_quote in recovery_llm.prompts[1]  # Verbatim chunk passed back on retry
+    assert rec_data["generated_count"] == 1
+    assert rec_data["rejected_unverified_count"] == 0
+    assert rec_data["skipped_items"] == []
+    assert len(rec_data["questions"]) == 1
+
+    # ------------------------------------------------------------------
+    # Path B: Final Refusal & skipped_items Metadata (1 passes + 1 fails both attempts)
+    # ------------------------------------------------------------------
+    class PartialRefusalLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_json(
+            self, system_prompt: str, user_prompt: str, max_tokens: int = 4096
+        ) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "questions": [
+                        _make_q(
+                            "How does the syllabus distinguish testing from debugging?",
+                            "Testing and debugging are separate activities.",
+                            page=4,
+                        ),
+                        _make_q(
+                            "Which fabricated rule governs debugging ownership?",
+                            hallucinated_quote,
+                            page=4,
+                        ),
+                    ]
+                }
+            # Single retry still hallucinates -> must be discarded and recorded in skipped_items
+            return {
+                "questions": [
+                    _make_q(
+                        "Still hallucinated retry question about debugging ownership?",
+                        "Still not present anywhere in the uploaded syllabus PDF.",
+                        page=4,
+                    )
+                ]
+            }
+
+    partial_llm = PartialRefusalLLM()
+    monkeypatch.setattr(main_mod, "llm_client", partial_llm)
+
+    part_resp = client.post(
+        "/generate-questions",
+        json={
+            "scope": "section",
+            "section_id": "1.1.2",
+            "count": 2,
+            "k_level": "K2",
+            "mode": "practice",
+        },
+    )
+    assert part_resp.status_code == 200, part_resp.text
+    part_data = part_resp.json()
+    assert partial_llm.calls == 2  # 1 initial batch + at most 1 retry for the failed item
+    assert part_data["generated_count"] == 1
+    assert part_data["rejected_unverified_count"] == 1
+    assert len(part_data["questions"]) == 1
+    assert "fabricated" not in part_data["questions"][0]["stem"].lower()
+    assert len(part_data["skipped_items"]) == 1
+    skipped = part_data["skipped_items"][0]
+    assert skipped["section_id"] == "1.1.2"
+    assert skipped["page_number"] == 4
+    assert "not found verbatim" in skipped["reason"].lower()
+
+    # ------------------------------------------------------------------
+    # Path C: Complete Refusal (all drafts fail even after 1 retry -> 0 questions + skipped_items)
+    # ------------------------------------------------------------------
+    class AlwaysHallucinateLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_json(
+            self, system_prompt: str, user_prompt: str, max_tokens: int = 4096
+        ) -> Any:
+            self.calls += 1
+            return {
+                "questions": [
+                    _make_q(
+                        f"Unverified question attempt {self.calls} about debugging?",
+                        f"Invented quote number {self.calls} not in the syllabus text.",
+                        page=4,
+                    )
+                ]
+            }
+
+    refusal_llm = AlwaysHallucinateLLM()
+    monkeypatch.setattr(main_mod, "llm_client", refusal_llm)
+
+    ref_resp = client.post(
+        "/generate-questions",
+        json={
+            "scope": "section",
+            "section_id": "1.1.2",
+            "count": 1,
+            "k_level": "K2",
+            "mode": "practice",
+        },
+    )
+    assert ref_resp.status_code == 200, ref_resp.text
+    ref_data = ref_resp.json()
+    assert refusal_llm.calls == 2  # Capped at 1 retry (never loops infinitely)
+    assert ref_data["generated_count"] == 0
+    assert ref_data["questions"] == []
+    assert ref_data["rejected_unverified_count"] == 1
+    assert len(ref_data["skipped_items"]) == 1
+    assert ref_data["skipped_items"][0]["section_id"] == "1.1.2"
+    assert ref_data["skipped_items"][0]["page_number"] == 4
+    assert "not found verbatim" in ref_data["skipped_items"][0]["reason"].lower()
+
+

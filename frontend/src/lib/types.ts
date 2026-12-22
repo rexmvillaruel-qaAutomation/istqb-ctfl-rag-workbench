@@ -142,6 +142,12 @@ export interface GenerateQuestionsRequest {
   mode: ExamMode;
 }
 
+export interface SkippedQuestionItem {
+  section_id: string;
+  page_number: number;
+  reason: string;
+}
+
 export interface GenerateQuestionsResponse {
   exam_set_id: string;
   mode: ExamMode;
@@ -149,6 +155,7 @@ export interface GenerateQuestionsResponse {
   requested_count: number;
   generated_count: number;
   rejected_unverified_count: number;
+  skipped_items: SkippedQuestionItem[];
   time_limit_minutes: number | null;
   pass_threshold_percent: number;
   pass_threshold_count: number | null;

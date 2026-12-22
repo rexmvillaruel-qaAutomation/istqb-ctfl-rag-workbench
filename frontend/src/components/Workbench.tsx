@@ -40,9 +40,14 @@ export function Workbench() {
   const [mobileTab, setMobileTab] = useState<MobileTab>("reviewer");
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // Cross-pane quote jump highlight state
+  // Cross-pane quote jump highlight & raw-chunk scroll state
   const [highlightTarget, setHighlightTarget] = useState<{
     quote: string;
+    pageNumber?: number;
+    nonce: number;
+  } | null>(null);
+  const [jumpTarget, setJumpTarget] = useState<{
+    sectionId: string;
     pageNumber?: number;
     nonce: number;
   } | null>(null);
@@ -163,9 +168,10 @@ export function Workbench() {
     setMobileTab("reviewer");
   }
 
-  function handleJumpToSection(sectionId: string) {
+  function handleJumpToSection(sectionId: string, pageNumber?: number) {
     setActiveSectionId(sectionId);
     setHighlightTarget(null);
+    setJumpTarget({ sectionId, pageNumber, nonce: Date.now() });
     if (layout === "right") {
       setLayout("split");
     }
@@ -376,6 +382,7 @@ export function Workbench() {
               setHighlightTarget(null);
             }}
             highlightTarget={highlightTarget}
+            jumpTarget={jumpTarget}
             onClearHighlight={() => setHighlightTarget(null)}
             missedLOs={missedLOs}
             llmConfigured={status?.llm_configured ?? false}

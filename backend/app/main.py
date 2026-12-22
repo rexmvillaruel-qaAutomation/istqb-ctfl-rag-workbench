@@ -33,6 +33,7 @@ from app.models import (
     SearchResultItem,
     SectionSummary,
     SectionsResponse,
+    SkippedQuestionItem,
     SyllabusMetadata,
     UploadResponse,
     VerifiedAnswerResult,
@@ -335,7 +336,7 @@ def generate_questions(req: GenerateQuestionsRequest) -> GenerateQuestionsRespon
         )
 
     try:
-        verified_questions, rejected_count = generate_verified_questions(
+        verified_questions, rejected_count, skipped_items = generate_verified_questions(
             db=db,
             llm=llm_client,
             req=effective_req,
@@ -348,11 +349,12 @@ def generate_questions(req: GenerateQuestionsRequest) -> GenerateQuestionsRespon
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     exam_set_id = f"exam-{uuid.uuid4().hex[:10]}"
-    db.save_generated_questions(
-        exam_set_id=exam_set_id,
-        mode=effective_req.mode,
-        questions=verified_questions,
-    )
+    if verified_questions:
+        db.save_generated_questions(
+            exam_set_id=exam_set_id,
+            mode=effective_req.mode,
+            questions=verified_questions,
+        )
 
     # Strip answer keys & explanations before sending to the browser!
     public_questions = [
@@ -379,6 +381,7 @@ def generate_questions(req: GenerateQuestionsRequest) -> GenerateQuestionsRespon
         requested_count=effective_req.count,
         generated_count=len(public_questions),
         rejected_unverified_count=rejected_count,
+        skipped_items=[SkippedQuestionItem(**item) for item in skipped_items],
         time_limit_minutes=60 if effective_req.mode == "mock_exam" else None,
         pass_threshold_percent=65.0,
         pass_threshold_count=pass_count,

@@ -259,14 +259,58 @@ def _plan_batches(
     return batches
 
 
+def _resolve_chunk_for_failed_draft(
+    raw_q: Any,
+    batch_chunks: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Identify the best matching verbatim chunk for a failed draft question."""
+    if isinstance(raw_q, dict):
+        raw_sec = str(raw_q.get("section_id", "")).strip()
+        if raw_sec:
+            for ch in batch_chunks:
+                if str(ch.get("section_id", "")) == raw_sec:
+                    return ch
+
+        raw_lo = str(raw_q.get("lo_code", "")).strip().upper()
+        if raw_lo:
+            for ch in batch_chunks:
+                ch_los = {c.upper() for c in (ch.get("lo_codes") or [])}
+                if ch.get("lo_code"):
+                    ch_los.add(str(ch["lo_code"]).upper())
+                if raw_lo in ch_los:
+                    return ch
+            if raw_lo.startswith("FL-"):
+                derived_sec = raw_lo[3:]
+                for ch in batch_chunks:
+                    if str(ch.get("section_id", "")) == derived_sec:
+                        return ch
+
+        raw_page = raw_q.get("page_number")
+        try:
+            page_num = int(raw_page) if raw_page is not None else None
+        except (TypeError, ValueError):
+            page_num = None
+        if page_num is not None:
+            for ch in batch_chunks:
+                if int(ch.get("page_number", 0)) <= page_num <= int(ch.get("page_end", 0)):
+                    return ch
+
+    return batch_chunks[0]
+
+
 def generate_verified_questions(
     db: WorkbenchDB,
     llm: StrictLLMClient,
     req: GenerateQuestionsRequest,
-) -> tuple[list[dict[str, Any]], int]:
+) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
     """Generate and anti-hallucination verify ISTQB practice/exam questions.
 
-    Returns (verified_questions, rejected_unverified_count).
+    For any generated question that fails `exact_source_quote` verification, performs
+    up to 1 automatic retry passing back that item's verbatim chunk with a stricter
+    word-for-word quote instruction. If it still fails after the retry, discards the
+    unverified question and records structured metadata in `skipped_items`.
+
+    Returns (verified_questions, rejected_unverified_count, skipped_items).
     """
     chunks = _select_chunks_for_scope(db, req)
     if not chunks:
@@ -277,8 +321,8 @@ def generate_verified_questions(
 
     batches = _plan_batches(chunks, req.count, req.mode, req.scope)
     verified_questions: list[dict[str, Any]] = []
+    skipped_items: list[dict[str, Any]] = []
     seen_stems: set[str] = set()
-    rejected_count = 0
 
     k_instruction = (
         f"Every question MUST target cognitive level {req.k_level}."
@@ -299,73 +343,138 @@ def generate_verified_questions(
             break
 
         excerpt_block = _format_chunks_for_prompt(batch_chunks)
-        attempts = 0
-        max_attempts = 2
-        prior_rejection_note = ""
+        existing_stems_note = ""
+        if verified_questions:
+            recent = [q["stem"][:120] for q in verified_questions[-8:]]
+            existing_stems_note = (
+                "\nDo NOT repeat or closely rephrase these already-generated questions:\n"
+                + "\n".join(f"- {s}" for s in recent)
+            )
 
-        while needed > 0 and attempts < max_attempts:
-            attempts += 1
-            existing_stems_note = ""
+        user_prompt = (
+            f"Generate exactly {needed} official-style ISTQB CTFL v4.0.1 multiple-choice "
+            f"question(s) strictly from the syllabus excerpts below.\n"
+            f"{k_instruction}"
+            f"{missed_lo_hint}"
+            f"{existing_stems_note}\n\n"
+            f"SYLLABUS EXCERPTS (SOLE SOURCE OF TRUTH):\n\n{excerpt_block}"
+        )
+
+        payload = llm.generate_json(
+            system_prompt=QUESTION_SYSTEM_PROMPT,
+            user_prompt=user_prompt,
+            max_tokens=min(8192, 1100 * max(needed, 2)),
+        )
+
+        raw_list = payload.get("questions") if isinstance(payload, dict) else payload
+        if not isinstance(raw_list, list):
+            raise LLMGenerationError("LLM JSON did not contain a 'questions' list.")
+
+        failed_drafts: list[tuple[Any, str, dict[str, Any]]] = []
+        for raw_q in raw_list:
+            if len(verified_questions) >= req.count:
+                break
+            verified_q, reason = verify_generated_question(raw_q, batch_chunks)
+            if verified_q is None:
+                target_chunk = _resolve_chunk_for_failed_draft(raw_q, batch_chunks)
+                failed_drafts.append(
+                    (
+                        raw_q,
+                        reason or "Failed exact_source_quote verification.",
+                        target_chunk,
+                    )
+                )
+                continue
+
+            fp = _stem_fingerprint(verified_q["stem"])
+            if fp in seen_stems:
+                continue
+            seen_stems.add(fp)
+            verified_questions.append(verified_q)
+            needed -= 1
+
+        # Up to 1 automatic retry for each failed draft, passing back its verbatim chunk
+        # with a stricter word-for-word exact_source_quote instruction.
+        for _failed_raw, initial_reason, target_chunk in failed_drafts:
+            if needed <= 0 or len(verified_questions) >= req.count:
+                break
+
+            single_chunk_excerpt = _format_chunks_for_prompt([target_chunk])
+            retry_stems_note = ""
             if verified_questions:
                 recent = [q["stem"][:120] for q in verified_questions[-8:]]
-                existing_stems_note = (
+                retry_stems_note = (
                     "\nDo NOT repeat or closely rephrase these already-generated questions:\n"
                     + "\n".join(f"- {s}" for s in recent)
                 )
 
-            user_prompt = (
-                f"Generate exactly {needed} official-style ISTQB CTFL v4.0.1 multiple-choice "
-                f"question(s) strictly from the syllabus excerpts below.\n"
+            retry_prompt = (
+                "STRICT VERBATIM QUOTE RETRY (FINAL ATTEMPT 1 OF 1):\n"
+                f"Your previous draft failed exact_source_quote verification: {initial_reason}\n"
+                "Generate exactly 1 official-style ISTQB CTFL v4.0.1 multiple-choice question "
+                "grounded EXCLUSIVELY in the verbatim syllabus chunk below.\n"
+                "MANDATORY REQUIREMENT: Copy `exact_source_quote` WORD-FOR-WORD and "
+                "CHARACTER-FOR-CHARACTER directly from the verbatim chunk text below "
+                "(at least 15 contiguous characters, ZERO paraphrasing, ZERO ellipses, "
+                "and exact integer `page_number` matching the [Page N] marker).\n"
                 f"{k_instruction}"
                 f"{missed_lo_hint}"
-                f"{existing_stems_note}"
-                f"{prior_rejection_note}\n\n"
-                f"SYLLABUS EXCERPTS (SOLE SOURCE OF TRUTH):\n\n{excerpt_block}"
+                f"{retry_stems_note}\n\n"
+                f"VERBATIM SYLLABUS CHUNK (COPY exact_source_quote WORD-FOR-WORD FROM HERE):\n\n"
+                f"{single_chunk_excerpt}"
             )
 
-            payload = llm.generate_json(
-                system_prompt=QUESTION_SYSTEM_PROMPT,
-                user_prompt=user_prompt,
-                max_tokens=min(8192, 1100 * max(needed, 2)),
-            )
+            retry_verified: dict[str, Any] | None = None
+            final_reason = initial_reason
 
-            raw_list = payload.get("questions") if isinstance(payload, dict) else payload
-            if not isinstance(raw_list, list):
-                raise LLMGenerationError("LLM JSON did not contain a 'questions' list.")
+            try:
+                retry_payload = llm.generate_json(
+                    system_prompt=QUESTION_SYSTEM_PROMPT,
+                    user_prompt=retry_prompt,
+                    max_tokens=2200,
+                )
+                retry_list = (
+                    retry_payload.get("questions")
+                    if isinstance(retry_payload, dict)
+                    else retry_payload
+                )
+                if isinstance(retry_list, list) and retry_list:
+                    candidate_q, candidate_reason = verify_generated_question(
+                        retry_list[0], [target_chunk]
+                    )
+                    if candidate_q is not None:
+                        fp = _stem_fingerprint(candidate_q["stem"])
+                        if fp not in seen_stems:
+                            seen_stems.add(fp)
+                            retry_verified = candidate_q
+                        else:
+                            final_reason = "Retry produced a duplicate question stem."
+                    elif candidate_reason:
+                        final_reason = candidate_reason
+                else:
+                    final_reason = "Retry did not return a valid question object."
+            except LLMGenerationError as exc:
+                final_reason = f"Retry generation error: {exc}"
 
-            rejection_reasons: list[str] = []
-            for raw_q in raw_list:
-                if len(verified_questions) >= req.count:
-                    break
-                verified_q, reason = verify_generated_question(raw_q, batch_chunks)
-                if verified_q is None:
-                    rejected_count += 1
-                    if reason:
-                        rejection_reasons.append(reason)
-                    continue
-
-                fp = _stem_fingerprint(verified_q["stem"])
-                if fp in seen_stems:
-                    continue
-                seen_stems.add(fp)
-                verified_questions.append(verified_q)
+            if retry_verified is not None:
+                verified_questions.append(retry_verified)
                 needed -= 1
-
-            if needed > 0 and rejection_reasons:
-                prior_rejection_note = (
-                    "\n\nIMPORTANT CORRECTION FOR RETRY: Previous draft(s) failed verbatim "
-                    "anti-hallucination quote verification because: "
-                    + "; ".join(rejection_reasons[:3])
-                    + ". Copy exact_source_quote CHARACTER-FOR-CHARACTER from the excerpts above without changing a single word."
+            else:
+                # Discard unverified question permanently and report structured metadata
+                skipped_items.append(
+                    {
+                        "section_id": str(target_chunk["section_id"]),
+                        "page_number": int(target_chunk["page_number"]),
+                        "reason": final_reason,
+                    }
                 )
 
-    if not verified_questions:
+    if not verified_questions and not skipped_items:
         raise LLMGenerationError(
-            "All generated questions failed verbatim anti-hallucination verification against the uploaded PDF. "
-            "Please retry or select a section with richer syllabus prose."
+            "No questions were returned by the LLM for the selected syllabus scope. Please retry."
         )
 
-    return verified_questions, rejected_count
+    return verified_questions, len(skipped_items), skipped_items
 
 
 def explain_section_strict_rag(

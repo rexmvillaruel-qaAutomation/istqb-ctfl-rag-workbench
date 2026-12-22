@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   GraduationCap,
   Loader2,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Target,
@@ -31,6 +33,7 @@ import type {
   OptionKey,
   PublicQuestion,
   QuestionScope,
+  SkippedQuestionItem,
   SyllabusMetadata,
   VerifiedAnswerResult,
 } from "@/lib/types";
@@ -49,7 +52,7 @@ interface ExamSimulatorProps {
   missedLOs: MissedLORecord[];
   onRefreshMissedLOs: () => Promise<void>;
   onLocateInReviewer: (sectionId: string, quote: string, pageNumber: number) => void;
-  onJumpToSection: (sectionId: string) => void;
+  onJumpToSection: (sectionId: string, pageNumber?: number) => void;
 }
 
 function formatClock(totalSeconds: number): string {
@@ -83,6 +86,7 @@ export function ExamSimulator({
   const [activeSetMode, setActiveSetMode] = useState<ExamMode>("practice");
   const [questions, setQuestions] = useState<PublicQuestion[]>([]);
   const [rejectedCount, setRejectedCount] = useState<number>(0);
+  const [skippedItems, setSkippedItems] = useState<SkippedQuestionItem[]>([]);
   const [selections, setSelections] = useState<Record<string, OptionKey>>({});
   const [flagged, setFlagged] = useState<Record<string, boolean>>({});
   const [resultsById, setResultsById] = useState<Record<string, VerifiedAnswerResult>>({});
@@ -178,6 +182,7 @@ export function ExamSimulator({
 
     setGenerating(true);
     setError(null);
+    setSkippedItems([]);
     setConfirmSubmitOpen(false);
     setMissedPanelOpen(false);
     autoSubmittedRef.current = false;
@@ -197,6 +202,7 @@ export function ExamSimulator({
       setActiveSetMode(res.mode);
       setQuestions(res.questions);
       setRejectedCount(res.rejected_unverified_count);
+      setSkippedItems(res.skipped_items ?? []);
       setSelections({});
       setFlagged({});
       setResultsById({});
@@ -635,7 +641,7 @@ export function ExamSimulator({
         )}
 
         {/* Empty / Ready State */}
-        {questions.length === 0 && !generating && (
+        {questions.length === 0 && skippedItems.length === 0 && !generating && (
           <div className="mx-auto max-w-md py-16 text-center space-y-4">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-sage-100 text-sage-700">
               <GraduationCap className="h-7 w-7" />
@@ -699,7 +705,7 @@ export function ExamSimulator({
               <span>
                 <strong className="text-charcoal-800">{questions.length} verified</strong>{" "}
                 syllabus-grounded question{questions.length === 1 ? "" : "s"}
-                {rejectedCount > 0 &&
+                {rejectedCount > 0 && skippedItems.length === 0 &&
                   ` (${rejectedCount} unverified draft${rejectedCount === 1 ? "" : "s"} filtered out)`}
               </span>
             </div>
@@ -721,6 +727,70 @@ export function ExamSimulator({
                   Submit All ({answeredCount}/{questions.length} answered)
                 </button>
               )}
+          </div>
+        )}
+
+        {/* Anti-Hallucination Skipped Questions Notice */}
+        {skippedItems.length > 0 && !generating && (
+          <div
+            role="status"
+            className="rounded-xl border border-amberwarm-200 bg-amberwarm-50/75 px-4 py-3 space-y-2.5 shadow-sm"
+          >
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="h-4 w-4 text-amberwarm-700 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-xs font-semibold text-charcoal-900">
+                  {skippedItems.length} question{skippedItems.length === 1 ? "" : "s"} skipped after
+                  failing exact source-quote verification
+                </p>
+                <p className="text-[11px] leading-relaxed text-charcoal-600">
+                  To prevent hallucination, drafts that still lacked a verbatim quote after automatic
+                  retry were discarded. Inspect the raw syllabus text directly:
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 pl-6">
+              {skippedItems.map((item, idx) => (
+                <div
+                  key={`${item.section_id}-${item.page_number}-${idx}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cream-300/90 bg-cream-50/90 px-3 py-2"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-charcoal-800">
+                      <span>Section {item.section_id}</span>
+                      <span className="text-charcoal-400">·</span>
+                      <span>Page {item.page_number}</span>
+                    </div>
+                    <p className="text-[11px] text-charcoal-600 break-words">
+                      {item.reason}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onJumpToSection(item.section_id, item.page_number)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sage-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-sage-800 hover:bg-sage-50 hover:border-sage-400 shrink-0 transition-colors"
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-sage-600" />
+                    <span>View Raw Chunk</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            {questions.length === 0 && (
+              <div className="pl-6 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void runGenerate()}
+                  disabled={generating}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-cream-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-charcoal-800 hover:bg-cream-100 transition-colors"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Retry Generation
+                </button>
+              </div>
+            )}
           </div>
         )}
 
