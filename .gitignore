@@ -20,5 +20,6 @@ out/
 
 # Uploaded PDFs & Local Study Data
 backend/uploads/*.pdf
+backend/uploads/sample_exams/
 backend/data/*.sqlite
 backend/data/*.json

@@ -1,4 +1,5 @@
 export type OptionKey = "A" | "B" | "C" | "D";
+export type SampleExamOptionKey = "A" | "B" | "C" | "D" | "E";
 export type KLevelFilter = "ALL" | "K1" | "K2" | "K3";
 export type QuestionScope = "section" | "chapter" | "full_syllabus" | "missed_los";
 export type ExamMode = "practice" | "mock_exam";
@@ -261,4 +262,92 @@ export interface MissedLORecord {
 export interface MissedLOsResponse {
   total_missed_los: number;
   items: MissedLORecord[];
+}
+
+// ---------------------------------------------------------------------------
+// Official Sample Exams (ASTQB / ISTQB Paired PDFs)
+// ---------------------------------------------------------------------------
+
+export interface SampleExamSummary {
+  exam_id: string;
+  title: string;
+  questions_filename: string;
+  answers_filename: string;
+  total_pages: number;
+  question_count: number;
+  attempts_count: number;
+  best_score_percent: number | null;
+  best_passed: boolean | null;
+  warnings: string[];
+  created_at: string;
+}
+
+export interface SampleExamUploadResponse {
+  status: string;
+  message: string;
+  exam: SampleExamSummary;
+  parsed_count: number;
+  warnings: string[];
+}
+
+export interface SampleExamListResponse {
+  exams: SampleExamSummary[];
+}
+
+export interface SampleExamPublicQuestion {
+  question_id: string;
+  question_number: number;
+  stem: string;
+  options: Partial<Record<SampleExamOptionKey, string>>;
+  page_number: number;
+  page_numbers?: number[];
+  has_graphical_options?: boolean;
+  lo_code: string;
+  k_level: string;
+  select_count: number;
+}
+
+export interface SampleExamDetailResponse {
+  exam: SampleExamSummary;
+  questions: SampleExamPublicQuestion[];
+}
+
+export interface SampleExamQuestionResult {
+  question_id: string;
+  question_number: number;
+  stem: string;
+  options: Partial<Record<SampleExamOptionKey, string>>;
+  page_number: number;
+  page_numbers?: number[];
+  has_graphical_options?: boolean;
+  select_count: number;
+  selected_option: string | null;
+  selected_options: SampleExamOptionKey[];
+  correct_option: string;
+  correct_options: SampleExamOptionKey[];
+  is_correct: boolean;
+  official_explanation: string;
+  lo_code: string;
+  k_level: string;
+  added_to_missed_los: boolean;
+  syllabus_section_id: string | null;
+  syllabus_section_title: string | null;
+  syllabus_page_number: number | null;
+}
+
+export interface SampleExamSubmitResponse {
+  attempt_id: string;
+  exam_id: string;
+  title: string;
+  total_questions: number;
+  answered_questions: number;
+  correct_count: number;
+  failed_count: number;
+  score_percent: number;
+  passed: boolean;
+  pass_threshold_percent: number;
+  pass_threshold_count: number;
+  elapsed_seconds: number | null;
+  newly_missed_los: string[];
+  results: SampleExamQuestionResult[];
 }

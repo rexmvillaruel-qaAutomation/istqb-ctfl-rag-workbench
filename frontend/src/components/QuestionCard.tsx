@@ -8,6 +8,7 @@ import {
   Flag,
   Loader2,
   ShieldCheck,
+  Target,
   XCircle,
 } from "lucide-react";
 import type {
@@ -235,6 +236,44 @@ export function QuestionCard({
       {/* Post-Submission Full Grounded Breakdown */}
       {isSubmitted && result && (
         <div className="border-t border-cream-300 bg-cream-100/60 px-5 py-4 space-y-4">
+          {/* Failed Item Quick Action Bar: Added to Missed LOs + Check in Syllabus */}
+          {!result.is_correct && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-terracotta-200 bg-terracotta-50/75 px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-medium text-terracotta-700">
+                  Your answer:{" "}
+                  <strong className="font-mono">
+                    {result.selected_option ?? "Unanswered"}
+                  </strong>{" "}
+                  · Correct:{" "}
+                  <strong className="font-mono text-sage-800">
+                    {result.correct_option}
+                  </strong>
+                </span>
+                {result.lo_code && result.lo_code !== "N/A" && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-terracotta-200 bg-white px-2 py-0.5 text-[10.5px] font-semibold text-terracotta-700">
+                    <Target className="h-3 w-3" />
+                    Added to Missed LOs ({result.lo_code})
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onLocateInReviewer(
+                    result.section_id,
+                    result.exact_source_quote,
+                    result.page_number
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg bg-charcoal-900 px-3 py-1.5 text-[11px] font-semibold text-cream-50 hover:bg-charcoal-800 transition-colors shrink-0"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                Check in Syllabus (Sec {result.section_id} · p. {result.page_number})
+              </button>
+            </div>
+          )}
+
           {/* Primary Verified Syllabus Quote */}
           <div className="rounded-xl border border-sage-200 bg-white p-3.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">

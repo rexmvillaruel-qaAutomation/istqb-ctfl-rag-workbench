@@ -73,12 +73,22 @@ export function MockExamSummary({
                   : "Practice Set Summary"}
               </span>
             </div>
-            <div className="mt-1 flex items-baseline gap-2.5">
+            <div className="mt-1 flex flex-wrap items-baseline gap-2.5">
               <span className="font-mono text-2xl font-bold text-charcoal-950">
                 {summary.correct_count} / {summary.total_questions}
               </span>
               <span className="font-mono text-base font-semibold text-charcoal-700">
-                ({summary.score_percent.toFixed(1)}%)
+                — {summary.score_percent.toFixed(1)}%
+              </span>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] font-medium">
+              <span className="inline-flex items-center gap-1 rounded-md border border-sage-200 bg-white/80 px-2 py-0.5 text-sage-800">
+                <CheckCircle2 className="h-3 w-3 text-sage-600" />
+                Correct: <strong className="font-mono">{summary.correct_count}</strong>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-md border border-terracotta-200 bg-white/80 px-2 py-0.5 text-terracotta-700">
+                <XCircle className="h-3 w-3 text-terracotta-500" />
+                Failed: <strong className="font-mono">{summary.incorrect_count}</strong>
               </span>
             </div>
           </div>

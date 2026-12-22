@@ -152,12 +152,58 @@ class WorkbenchDB:
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS sample_exams (
+                    exam_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    questions_filename TEXT NOT NULL,
+                    answers_filename TEXT NOT NULL,
+                    questions_pdf_path TEXT NOT NULL,
+                    answers_pdf_path TEXT NOT NULL,
+                    total_pages INTEGER NOT NULL,
+                    question_count INTEGER NOT NULL,
+                    warnings_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS sample_exam_questions (
+                    question_id TEXT PRIMARY KEY,
+                    exam_id TEXT NOT NULL,
+                    question_number INTEGER NOT NULL,
+                    stem TEXT NOT NULL,
+                    options_json TEXT NOT NULL,
+                    page_number INTEGER NOT NULL,
+                    page_numbers_json TEXT NOT NULL DEFAULT '[]',
+                    has_graphical_options INTEGER NOT NULL DEFAULT 0,
+                    correct_option TEXT NOT NULL,
+                    official_explanation TEXT NOT NULL DEFAULT '',
+                    lo_code TEXT NOT NULL DEFAULT '',
+                    k_level TEXT NOT NULL DEFAULT '',
+                    FOREIGN KEY (exam_id) REFERENCES sample_exams(exam_id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS sample_exam_attempts (
+                    attempt_id TEXT PRIMARY KEY,
+                    exam_id TEXT NOT NULL,
+                    total_questions INTEGER NOT NULL,
+                    answered_questions INTEGER NOT NULL,
+                    correct_count INTEGER NOT NULL,
+                    failed_count INTEGER NOT NULL,
+                    score_percent REAL NOT NULL,
+                    passed INTEGER NOT NULL,
+                    elapsed_seconds INTEGER,
+                    answers_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (exam_id) REFERENCES sample_exams(exam_id) ON DELETE CASCADE
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_sections_chapter ON sections(chapter);
                 CREATE INDEX IF NOT EXISTS idx_chunks_section ON chunks(section_id);
                 CREATE INDEX IF NOT EXISTS idx_chunks_chapter ON chunks(chapter);
                 CREATE INDEX IF NOT EXISTS idx_chunks_lo ON chunks(lo_code);
                 CREATE INDEX IF NOT EXISTS idx_questions_exam_set ON generated_questions(exam_set_id);
                 CREATE INDEX IF NOT EXISTS idx_lo_perf_review ON lo_performance(needs_review);
+                CREATE INDEX IF NOT EXISTS idx_sample_q_exam ON sample_exam_questions(exam_id, question_number);
+                CREATE INDEX IF NOT EXISTS idx_sample_att_exam ON sample_exam_attempts(exam_id);
                 """
             )
             # Non-destructive schema migration for existing SQLite databases
@@ -168,6 +214,18 @@ class WorkbenchDB:
             if "missed_quotes_json" not in cols:
                 conn.execute(
                     "ALTER TABLE lo_performance ADD COLUMN missed_quotes_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            sample_q_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(sample_exam_questions)").fetchall()
+            }
+            if "page_numbers_json" not in sample_q_cols:
+                conn.execute(
+                    "ALTER TABLE sample_exam_questions ADD COLUMN page_numbers_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "has_graphical_options" not in sample_q_cols:
+                conn.execute(
+                    "ALTER TABLE sample_exam_questions ADD COLUMN has_graphical_options INTEGER NOT NULL DEFAULT 0"
                 )
 
     # ------------------------------------------------------------------
@@ -742,6 +800,290 @@ class WorkbenchDB:
                     utc_now_iso(),
                 ),
             )
+
+    # ------------------------------------------------------------------
+    # Syllabus LO Cross-Link Resolver & Official Sample Exams Store
+    # ------------------------------------------------------------------
+
+    def resolve_lo_to_syllabus(self, lo_code: str | None) -> dict[str, Any]:
+        """Map an LO code (e.g. FL-2.1.3) to its matching syllabus section_id & page_number.
+
+        Resolution order:
+        1. Exact LO match in loaded `learning_objectives` table -> returns the body section's
+           `section_id`, `section_title`, `page_start` (actual prose page), and `chapter`.
+        2. Direct section prefix derived from `FL-X.Y.Z` -> tries `X.Y.Z`, then `X.Y`, then `X`.
+        Returns None fields cleanly if no syllabus is loaded or no match exists.
+        """
+        empty = {
+            "section_id": None,
+            "section_title": None,
+            "page_number": None,
+            "chapter": None,
+        }
+        code = (lo_code or "").strip().upper()
+        if not code or code == "N/A":
+            return empty
+
+        with self._connect() as conn:
+            # 1. Exact LO match against loaded syllabus metadata
+            lo_row = conn.execute(
+                "SELECT * FROM learning_objectives WHERE UPPER(lo_code) = ?",
+                (code,),
+            ).fetchone()
+            if lo_row is not None:
+                sec_row = conn.execute(
+                    "SELECT section_id, title, page_start, chapter FROM sections WHERE section_id = ?",
+                    (lo_row["section_id"],),
+                ).fetchone()
+                if sec_row is not None:
+                    return {
+                        "section_id": str(sec_row["section_id"]),
+                        "section_title": str(sec_row["title"]),
+                        "page_number": int(sec_row["page_start"]),
+                        "chapter": int(sec_row["chapter"]),
+                    }
+                return {
+                    "section_id": str(lo_row["section_id"]),
+                    "section_title": "",
+                    "page_number": int(lo_row["page_number"]),
+                    "chapter": int(lo_row["chapter"]),
+                }
+
+            # 2. Section prefix fallback (e.g. FL-2.1.3 -> 2.1.3 -> 2.1 -> 2)
+            raw_sec = code[3:] if code.startswith("FL-") else code
+            parts = [p for p in raw_sec.split(".") if p.isdigit()]
+            candidates: list[str] = []
+            for length in range(len(parts), 0, -1):
+                candidates.append(".".join(parts[:length]))
+
+            for cand_id in candidates:
+                sec_row = conn.execute(
+                    "SELECT section_id, title, page_start, chapter FROM sections WHERE section_id = ?",
+                    (cand_id,),
+                ).fetchone()
+                if sec_row is not None:
+                    return {
+                        "section_id": str(sec_row["section_id"]),
+                        "section_title": str(sec_row["title"]),
+                        "page_number": int(sec_row["page_start"]),
+                        "chapter": int(sec_row["chapter"]),
+                    }
+
+        return empty
+
+    def create_sample_exam(
+        self,
+        exam_id: str,
+        title: str,
+        questions_filename: str,
+        answers_filename: str,
+        questions_pdf_path: str,
+        answers_pdf_path: str,
+        total_pages: int,
+        questions: list[dict[str, Any]],
+        warnings: list[str],
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO sample_exams (
+                    exam_id, title, questions_filename, answers_filename,
+                    questions_pdf_path, answers_pdf_path, total_pages,
+                    question_count, warnings_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    exam_id,
+                    title,
+                    questions_filename,
+                    answers_filename,
+                    questions_pdf_path,
+                    answers_pdf_path,
+                    total_pages,
+                    len(questions),
+                    json.dumps(warnings, ensure_ascii=False),
+                    now,
+                ),
+            )
+            conn.executemany(
+                """
+                INSERT INTO sample_exam_questions (
+                    question_id, exam_id, question_number, stem, options_json,
+                    page_number, page_numbers_json, has_graphical_options,
+                    correct_option, official_explanation, lo_code, k_level
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        f"{exam_id}-q{q['question_number']}",
+                        exam_id,
+                        int(q["question_number"]),
+                        q["stem"],
+                        json.dumps(q["options"], ensure_ascii=False),
+                        int(q["page_number"]),
+                        json.dumps(
+                            q.get("page_numbers") or [int(q["page_number"])],
+                            ensure_ascii=False,
+                        ),
+                        1 if q.get("has_graphical_options") else 0,
+                        q["correct_option"],
+                        q.get("official_explanation", ""),
+                        q.get("lo_code", ""),
+                        q.get("k_level", ""),
+                    )
+                    for q in questions
+                ],
+            )
+        return {
+            "exam_id": exam_id,
+            "title": title,
+            "questions_filename": questions_filename,
+            "answers_filename": answers_filename,
+            "total_pages": total_pages,
+            "question_count": len(questions),
+            "attempts_count": 0,
+            "best_score_percent": None,
+            "best_passed": None,
+            "warnings": warnings,
+            "created_at": now,
+        }
+
+    def list_sample_exams(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    e.*,
+                    COUNT(a.attempt_id) AS attempts_count,
+                    MAX(a.score_percent) AS best_score_percent,
+                    MAX(a.passed) AS best_passed
+                FROM sample_exams e
+                LEFT JOIN sample_exam_attempts a ON a.exam_id = e.exam_id
+                GROUP BY e.exam_id
+                ORDER BY e.created_at DESC
+                """
+            ).fetchall()
+
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["warnings"] = json.loads(item.pop("warnings_json", "[]") or "[]")
+            item["attempts_count"] = int(item.get("attempts_count") or 0)
+            best_score = item.get("best_score_percent")
+            item["best_score_percent"] = float(best_score) if best_score is not None else None
+            best_passed = item.get("best_passed")
+            item["best_passed"] = bool(best_passed) if best_passed is not None else None
+            out.append(item)
+        return out
+
+    def get_sample_exam(self, exam_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    e.*,
+                    COUNT(a.attempt_id) AS attempts_count,
+                    MAX(a.score_percent) AS best_score_percent,
+                    MAX(a.passed) AS best_passed
+                FROM sample_exams e
+                LEFT JOIN sample_exam_attempts a ON a.exam_id = e.exam_id
+                WHERE e.exam_id = ?
+                GROUP BY e.exam_id
+                """,
+                (exam_id,),
+            ).fetchone()
+            if not row:
+                return None
+
+            q_rows = conn.execute(
+                """
+                SELECT * FROM sample_exam_questions
+                WHERE exam_id = ?
+                ORDER BY question_number ASC
+                """,
+                (exam_id,),
+            ).fetchall()
+
+        item = dict(row)
+        item["warnings"] = json.loads(item.pop("warnings_json", "[]") or "[]")
+        item["attempts_count"] = int(item.get("attempts_count") or 0)
+        best_score = item.get("best_score_percent")
+        item["best_score_percent"] = float(best_score) if best_score is not None else None
+        best_passed = item.get("best_passed")
+        item["best_passed"] = bool(best_passed) if best_passed is not None else None
+
+        questions: list[dict[str, Any]] = []
+        for qr in q_rows:
+            qd = dict(qr)
+            qd["options"] = json.loads(qd.pop("options_json"))
+            raw_pages = qd.pop("page_numbers_json", "[]")
+            try:
+                parsed_pages = json.loads(raw_pages or "[]")
+                qd["page_numbers"] = (
+                    [int(p) for p in parsed_pages]
+                    if isinstance(parsed_pages, list) and parsed_pages
+                    else [int(qd["page_number"])]
+                )
+            except Exception:
+                qd["page_numbers"] = [int(qd["page_number"])]
+            qd["has_graphical_options"] = bool(qd.get("has_graphical_options")) or any(
+                "see original pdf page" in str(v).lower() for v in qd["options"].values()
+            )
+            questions.append(qd)
+        item["questions"] = questions
+        return item
+
+    def save_sample_exam_attempt(
+        self,
+        attempt_id: str,
+        exam_id: str,
+        total_questions: int,
+        answered_questions: int,
+        correct_count: int,
+        failed_count: int,
+        score_percent: float,
+        passed: bool,
+        elapsed_seconds: int | None,
+        answers_map: dict[str, str | None],
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO sample_exam_attempts (
+                    attempt_id, exam_id, total_questions, answered_questions,
+                    correct_count, failed_count, score_percent, passed,
+                    elapsed_seconds, answers_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    attempt_id,
+                    exam_id,
+                    total_questions,
+                    answered_questions,
+                    correct_count,
+                    failed_count,
+                    score_percent,
+                    1 if passed else 0,
+                    elapsed_seconds,
+                    json.dumps(answers_map, ensure_ascii=False),
+                    utc_now_iso(),
+                ),
+            )
+
+    def delete_sample_exam(self, exam_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            conn.execute("PRAGMA foreign_keys = ON")
+            row = conn.execute(
+                "SELECT * FROM sample_exams WHERE exam_id = ?", (exam_id,)
+            ).fetchone()
+            if not row:
+                return None
+            exam_dict = dict(row)
+            conn.execute("DELETE FROM sample_exam_questions WHERE exam_id = ?", (exam_id,))
+            conn.execute("DELETE FROM sample_exam_attempts WHERE exam_id = ?", (exam_id,))
+            conn.execute("DELETE FROM sample_exams WHERE exam_id = ?", (exam_id,))
+            return exam_dict
 
 
 db = WorkbenchDB()

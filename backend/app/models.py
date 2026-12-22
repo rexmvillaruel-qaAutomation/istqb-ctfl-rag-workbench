@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 
 OptionKey = Literal["A", "B", "C", "D"]
+SampleExamOptionKey = Literal["A", "B", "C", "D", "E"]
 KLevel = Literal["K1", "K2", "K3"]
 KLevelFilter = Literal["ALL", "K1", "K2", "K3"]
 QuestionScope = Literal["section", "chapter", "full_syllabus", "missed_los"]
@@ -329,3 +330,105 @@ class AppStatusResponse(BaseModel):
     llm_model: str | None = None
     embedding_provider: str
     missed_lo_count: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Official Sample Exams (ASTQB / ISTQB Paired PDFs)
+# ---------------------------------------------------------------------------
+
+class SampleExamSummary(BaseModel):
+    exam_id: str
+    title: str
+    questions_filename: str
+    answers_filename: str
+    total_pages: int
+    question_count: int
+    attempts_count: int = 0
+    best_score_percent: float | None = None
+    best_passed: bool | None = None
+    warnings: list[str] = Field(default_factory=list)
+    created_at: str
+
+
+class SampleExamUploadResponse(BaseModel):
+    status: str
+    message: str
+    exam: SampleExamSummary
+    parsed_count: int
+    warnings: list[str] = Field(default_factory=list)
+
+
+class SampleExamListResponse(BaseModel):
+    exams: list[SampleExamSummary] = Field(default_factory=list)
+
+
+class SampleExamPublicQuestion(BaseModel):
+    """Sample exam question sent BEFORE submission — never exposes correct_option or explanation."""
+
+    question_id: str
+    question_number: int
+    stem: str
+    options: dict[SampleExamOptionKey, str]
+    page_number: int
+    page_numbers: list[int] = Field(default_factory=list)
+    has_graphical_options: bool = False
+    lo_code: str = ""
+    k_level: str = ""
+    select_count: int = 1
+
+
+class SampleExamDetailResponse(BaseModel):
+    exam: SampleExamSummary
+    questions: list[SampleExamPublicQuestion] = Field(default_factory=list)
+
+
+class SampleExamSubmittedAnswer(BaseModel):
+    question_id: str | None = None
+    question_number: int | None = None
+    selected_option: str | None = None
+    selected_options: list[SampleExamOptionKey] | None = None
+
+
+class SampleExamSubmitRequest(BaseModel):
+    answers: list[SampleExamSubmittedAnswer] = Field(default_factory=list)
+    elapsed_seconds: int | None = None
+
+
+class SampleExamQuestionResult(BaseModel):
+    question_id: str
+    question_number: int
+    stem: str
+    options: dict[SampleExamOptionKey, str]
+    page_number: int
+    page_numbers: list[int] = Field(default_factory=list)
+    has_graphical_options: bool = False
+    select_count: int = 1
+    selected_option: str | None = None
+    selected_options: list[SampleExamOptionKey] = Field(default_factory=list)
+    correct_option: str
+    correct_options: list[SampleExamOptionKey] = Field(default_factory=list)
+    is_correct: bool
+    official_explanation: str = ""
+    lo_code: str = ""
+    k_level: str = ""
+    added_to_missed_los: bool = False
+    syllabus_section_id: str | None = None
+    syllabus_section_title: str | None = None
+    syllabus_page_number: int | None = None
+
+
+class SampleExamSubmitResponse(BaseModel):
+    attempt_id: str
+    exam_id: str
+    title: str
+    total_questions: int
+    answered_questions: int
+    correct_count: int
+    failed_count: int
+    score_percent: float
+    passed: bool
+    pass_threshold_percent: float = 65.0
+    pass_threshold_count: int
+    elapsed_seconds: int | None = None
+    newly_missed_los: list[str] = Field(default_factory=list)
+    results: list[SampleExamQuestionResult] = Field(default_factory=list)

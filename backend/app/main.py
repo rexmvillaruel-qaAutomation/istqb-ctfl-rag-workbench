@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.chunker import chunk_syllabus_sections
@@ -34,6 +34,14 @@ from app.models import (
     MissedLORecord,
     MissedLOsResponse,
     PublicQuestion,
+    SampleExamDetailResponse,
+    SampleExamListResponse,
+    SampleExamPublicQuestion,
+    SampleExamQuestionResult,
+    SampleExamSubmitRequest,
+    SampleExamSubmitResponse,
+    SampleExamSummary,
+    SampleExamUploadResponse,
     SearchResponse,
     SearchResultItem,
     SectionSummary,
@@ -47,6 +55,12 @@ from app.models import (
 )
 from app.pdf_parser import parse_istqb_pdf
 from app.question_engine import explain_section_strict_rag, generate_verified_questions
+from app.sample_exam_parser import (
+    format_option_letters,
+    normalize_option_letters,
+    parse_sample_exam_pair,
+    render_pdf_page_png,
+)
 from app.vector_store import vector_store
 
 
@@ -565,3 +579,292 @@ def clear_missed_lo(lo_code: str) -> dict[str, Any]:
 def reset_missed_los() -> dict[str, str]:
     db.reset_missed_los()
     return {"status": "ok", "message": "Missed LO tracker cleared."}
+
+
+# ---------------------------------------------------------------------------
+# 6. Official Sample Exams (Isolated ASTQB / ISTQB Paired PDFs)
+# ---------------------------------------------------------------------------
+
+def _derive_chapter_and_section_from_lo(lo_code: str) -> tuple[int, str]:
+    """Derive fallback (chapter, section_id) from FL-X.Y.Z when no syllabus is loaded."""
+    m = re.match(r"^FL-(\d+)\.(\d+(?:\.\d+)?)$", (lo_code or "").strip().upper())
+    if m:
+        return int(m.group(1)), f"{m.group(1)}.{m.group(2)}"
+    return 0, ""
+
+
+@app.post("/api/sample-exams/upload", response_model=SampleExamUploadResponse)
+async def upload_sample_exam(
+    title: str = Form(...),
+    questions_pdf: UploadFile = File(...),
+    answers_pdf: UploadFile = File(...),
+) -> SampleExamUploadResponse:
+    clean_title = title.strip()
+    if not clean_title:
+        raise HTTPException(status_code=400, detail="Please provide an exam title.")
+    if not questions_pdf.filename or not questions_pdf.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Questions file must be a valid PDF.")
+    if not answers_pdf.filename or not answers_pdf.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Answers file must be a valid PDF.")
+
+    settings.ensure_dirs()
+    exam_id = f"sexam-{uuid.uuid4().hex[:10]}"
+    exam_dir = settings.sample_exams_dir / exam_id
+    exam_dir.mkdir(parents=True, exist_ok=True)
+
+    q_safe = _sanitize_filename(questions_pdf.filename)
+    a_safe = _sanitize_filename(answers_pdf.filename)
+    q_path = exam_dir / f"questions_{q_safe}"
+    a_path = exam_dir / f"answers_{a_safe}"
+
+    try:
+        with q_path.open("wb") as buf:
+            shutil.copyfileobj(questions_pdf.file, buf)
+        with a_path.open("wb") as buf:
+            shutil.copyfileobj(answers_pdf.file, buf)
+    except Exception as exc:
+        shutil.rmtree(exam_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"Failed to save uploaded PDFs: {exc}") from exc
+    finally:
+        await questions_pdf.close()
+        await answers_pdf.close()
+
+    try:
+        parsed = parse_sample_exam_pair(q_path, a_path)
+        exam_summary = db.create_sample_exam(
+            exam_id=exam_id,
+            title=clean_title,
+            questions_filename=questions_pdf.filename,
+            answers_filename=answers_pdf.filename,
+            questions_pdf_path=str(q_path),
+            answers_pdf_path=str(a_path),
+            total_pages=parsed["total_pages"],
+            questions=parsed["questions"],
+            warnings=parsed["warnings"],
+        )
+        return SampleExamUploadResponse(
+            status="ok",
+            message=f"Parsed and paired {len(parsed['questions'])} official sample exam question(s).",
+            exam=SampleExamSummary(**exam_summary),
+            parsed_count=len(parsed["questions"]),
+            warnings=parsed["warnings"],
+        )
+    except ValueError as exc:
+        shutil.rmtree(exam_dir, ignore_errors=True)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        shutil.rmtree(exam_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=422,
+            detail=f"Failed to parse sample exam PDFs: {exc}",
+        ) from exc
+
+
+@app.get("/api/sample-exams", response_model=SampleExamListResponse)
+def list_sample_exams() -> SampleExamListResponse:
+    rows = db.list_sample_exams()
+    return SampleExamListResponse(exams=[SampleExamSummary(**r) for r in rows])
+
+
+@app.get("/api/sample-exams/{exam_id}", response_model=SampleExamDetailResponse)
+def get_sample_exam(exam_id: str) -> SampleExamDetailResponse:
+    exam = db.get_sample_exam(exam_id)
+    if exam is None:
+        raise HTTPException(status_code=404, detail=f"Sample exam '{exam_id}' not found.")
+
+    # Never expose correct_option or official_explanation before exam submission!
+    public_questions = [
+        SampleExamPublicQuestion(
+            question_id=q["question_id"],
+            question_number=q["question_number"],
+            stem=q["stem"],
+            options=q["options"],
+            page_number=q["page_number"],
+            page_numbers=q.get("page_numbers") or [int(q["page_number"])],
+            has_graphical_options=bool(q.get("has_graphical_options")),
+            lo_code=q.get("lo_code", ""),
+            k_level=q.get("k_level", ""),
+            select_count=max(1, len(normalize_option_letters(q.get("correct_option")))),
+        )
+        for q in exam["questions"]
+    ]
+    return SampleExamDetailResponse(
+        exam=SampleExamSummary(**exam),
+        questions=public_questions,
+    )
+
+
+@app.post("/api/sample-exams/{exam_id}/submit", response_model=SampleExamSubmitResponse)
+def submit_sample_exam(
+    exam_id: str,
+    req: SampleExamSubmitRequest,
+) -> SampleExamSubmitResponse:
+    exam = db.get_sample_exam(exam_id)
+    if exam is None:
+        raise HTTPException(status_code=404, detail=f"Sample exam '{exam_id}' not found.")
+
+    questions = exam["questions"]
+    if not questions:
+        raise HTTPException(status_code=400, detail="This sample exam contains no questions.")
+
+    # Index user submissions by both question_id and question_number (supports single & multi-select)
+    selected_by_id: dict[str, list[str]] = {}
+    selected_by_num: dict[int, list[str]] = {}
+    for item in req.answers:
+        chosen = normalize_option_letters(
+            item.selected_options if item.selected_options is not None else item.selected_option
+        )
+        if item.question_id:
+            selected_by_id[item.question_id] = chosen
+        if item.question_number is not None:
+            selected_by_num[item.question_number] = chosen
+
+    results: list[SampleExamQuestionResult] = []
+    answers_record: dict[str, str | None] = {}
+    newly_missed_los: list[str] = []
+    answered_count = 0
+    correct_count = 0
+
+    for q in questions:
+        qid = q["question_id"]
+        qnum = int(q["question_number"])
+        user_opts = selected_by_id.get(qid, selected_by_num.get(qnum, []))
+        selected_str = format_option_letters(user_opts) or None
+        answers_record[str(qnum)] = selected_str
+        if user_opts:
+            answered_count += 1
+
+        correct_opts = normalize_option_letters(q["correct_option"])
+        correct_str = format_option_letters(correct_opts) or str(q["correct_option"]).strip().upper()
+        select_count = max(1, len(correct_opts))
+        is_correct = bool(correct_opts) and (user_opts == correct_opts)
+        if is_correct:
+            correct_count += 1
+
+        lo_code = (q.get("lo_code") or "").strip().upper()
+        k_level = (q.get("k_level") or "").strip().upper()
+        resolved = db.resolve_lo_to_syllabus(lo_code) if lo_code else {
+            "section_id": None,
+            "section_title": None,
+            "page_number": None,
+            "chapter": None,
+        }
+
+        added_to_missed = False
+        if not is_correct and lo_code:
+            fallback_ch, fallback_sec = _derive_chapter_and_section_from_lo(lo_code)
+            chapter_num = resolved["chapter"] if resolved["chapter"] is not None else fallback_ch
+            sec_id = resolved["section_id"] or fallback_sec
+            sec_title = resolved["section_title"] or ""
+            # Record failed sample exam LO into the SHARED Missed LOs table (`lo_performance`)
+            db.record_lo_attempt(
+                lo_code=lo_code,
+                is_correct=False,
+                k_level=k_level or "K1",
+                chapter=chapter_num,
+                section_id=sec_id,
+                section_title=sec_title,
+            )
+            added_to_missed = True
+            if lo_code not in newly_missed_los:
+                newly_missed_los.append(lo_code)
+
+        results.append(
+            SampleExamQuestionResult(
+                question_id=qid,
+                question_number=qnum,
+                stem=q["stem"],
+                options=q["options"],
+                page_number=int(q["page_number"]),
+                page_numbers=q.get("page_numbers") or [int(q["page_number"])],
+                has_graphical_options=bool(q.get("has_graphical_options")),
+                select_count=select_count,
+                selected_option=selected_str,
+                selected_options=user_opts,
+                correct_option=correct_str,
+                correct_options=correct_opts,
+                is_correct=is_correct,
+                official_explanation=q.get("official_explanation") or "",
+                lo_code=lo_code,
+                k_level=k_level,
+                added_to_missed_los=added_to_missed,
+                syllabus_section_id=resolved["section_id"],
+                syllabus_section_title=resolved["section_title"],
+                syllabus_page_number=resolved["page_number"],
+            )
+        )
+
+    total_q = len(questions)
+    failed_count = total_q - correct_count
+    score_pct = round((correct_count / total_q) * 100.0, 1) if total_q else 0.0
+    pass_count = math.ceil(total_q * 0.65)
+    passed = score_pct >= 65.0
+
+    attempt_id = f"satt-{uuid.uuid4().hex[:10]}"
+    db.save_sample_exam_attempt(
+        attempt_id=attempt_id,
+        exam_id=exam_id,
+        total_questions=total_q,
+        answered_questions=answered_count,
+        correct_count=correct_count,
+        failed_count=failed_count,
+        score_percent=score_pct,
+        passed=passed,
+        elapsed_seconds=req.elapsed_seconds,
+        answers_map=answers_record,
+    )
+
+    return SampleExamSubmitResponse(
+        attempt_id=attempt_id,
+        exam_id=exam_id,
+        title=exam["title"],
+        total_questions=total_q,
+        answered_questions=answered_count,
+        correct_count=correct_count,
+        failed_count=failed_count,
+        score_percent=score_pct,
+        passed=passed,
+        pass_threshold_percent=65.0,
+        pass_threshold_count=pass_count,
+        elapsed_seconds=req.elapsed_seconds,
+        newly_missed_los=newly_missed_los,
+        results=results,
+    )
+
+
+@app.get("/api/sample-exams/{exam_id}/page-image/{page_number}")
+def get_sample_exam_page_image(exam_id: str, page_number: int) -> Response:
+    exam = db.get_sample_exam(exam_id)
+    if exam is None:
+        raise HTTPException(status_code=404, detail=f"Sample exam '{exam_id}' not found.")
+
+    pdf_path = Path(exam["questions_pdf_path"])
+    try:
+        png_bytes = render_pdf_page_png(pdf_path, page_number=page_number, dpi=150)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@app.delete("/api/sample-exams/{exam_id}")
+def delete_sample_exam(exam_id: str) -> dict[str, Any]:
+    deleted = db.delete_sample_exam(exam_id)
+    if deleted is None:
+        raise HTTPException(status_code=404, detail=f"Sample exam '{exam_id}' not found.")
+
+    exam_dir = Path(deleted["questions_pdf_path"]).parent
+    try:
+        # Only delete inside settings.sample_exams_dir for safety
+        if exam_dir.exists() and settings.sample_exams_dir.resolve() in exam_dir.resolve().parents:
+            shutil.rmtree(exam_dir, ignore_errors=True)
+    except Exception:
+        pass
+
+    return {"status": "ok", "deleted": exam_id}

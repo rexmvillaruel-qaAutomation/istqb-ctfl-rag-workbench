@@ -42,6 +42,9 @@ import type {
 import { MissedLOsPanel } from "./MissedLOsPanel";
 import { MockExamSummary } from "./MockExamSummary";
 import { QuestionCard } from "./QuestionCard";
+import { SampleExamTab } from "./SampleExamTab";
+
+type SimulatorTab = ExamMode | "sample_exams";
 
 const MOCK_EXAM_SECONDS = 60 * 60; // 60 minutes
 
@@ -75,7 +78,9 @@ export function ExamSimulator({
   onLocateInReviewer,
   onJumpToSection,
 }: ExamSimulatorProps) {
+  const [activeTab, setActiveTab] = useState<SimulatorTab>("practice");
   const [mode, setMode] = useState<ExamMode>("practice");
+  const [mockReviewFilter, setMockReviewFilter] = useState<"all" | "failed">("all");
   const [scope, setScope] = useState<QuestionScope>("section");
   const [selectedChapter, setSelectedChapter] = useState<number>(1);
   const [questionCount, setQuestionCount] = useState<number>(5);
@@ -220,6 +225,7 @@ export function ExamSimulator({
       setFlagged({});
       setResultsById({});
       setExamSummary(null);
+      setMockReviewFilter("all");
       setActiveMockIdx(0);
       setSecondsRemaining(MOCK_EXAM_SECONDS);
       if (res.mode === "mock_exam") {
@@ -295,11 +301,13 @@ export function ExamSimulator({
     }
   }
 
-  function handleModeSwitch(nextMode: ExamMode) {
-    setMode(nextMode);
-    if (nextMode === "mock_exam") {
+  function handleModeSwitch(nextTab: SimulatorTab) {
+    setActiveTab(nextTab);
+    if (nextTab === "mock_exam") {
+      setMode("mock_exam");
       setShowHints(false);
-    } else {
+    } else if (nextTab === "practice") {
+      setMode("practice");
       setShowHints(true);
     }
   }
@@ -316,14 +324,14 @@ export function ExamSimulator({
     <div className="flex h-full flex-col bg-cream-100/70 min-h-0">
       {/* Right Window Header: Mode Switch + Controls */}
       <div className="border-b border-cream-300 bg-cream-50 px-4 py-3 space-y-3 shrink-0">
-        {/* Top Row: Practice vs Mock Exam Mode + Hint Toggle + Missed LOs Button */}
+        {/* Top Row: Practice vs Mock Exam vs Official Sample Exams + Hint Toggle + Missed LOs Button */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex rounded-xl border border-cream-300 bg-cream-100 p-0.5">
+          <div className="inline-flex flex-wrap rounded-xl border border-cream-300 bg-cream-100 p-0.5">
             <button
               type="button"
               onClick={() => handleModeSwitch("practice")}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
-                mode === "practice"
+                activeTab === "practice"
                   ? "bg-white text-charcoal-950 shadow-sm"
                   : "text-charcoal-600 hover:text-charcoal-900"
               }`}
@@ -334,36 +342,49 @@ export function ExamSimulator({
               type="button"
               onClick={() => handleModeSwitch("mock_exam")}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
-                mode === "mock_exam"
+                activeTab === "mock_exam"
                   ? "bg-charcoal-900 text-cream-50 shadow-sm"
                   : "text-charcoal-600 hover:text-charcoal-900"
               }`}
             >
               Mock Exam (40 Q · 60m)
             </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch("sample_exams")}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                activeTab === "sample_exams"
+                  ? "bg-sage-600 text-white shadow-sm"
+                  : "text-charcoal-600 hover:text-charcoal-900"
+              }`}
+            >
+              Official Sample Exams
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Toggle LO & K-Level Hints */}
-            <button
-              type="button"
-              onClick={() => setShowHints((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
-                showHints
-                  ? "border-sage-300 bg-sage-50 text-sage-800"
-                  : "border-cream-300 bg-white text-charcoal-600 hover:bg-cream-100"
-              }`}
-              title="Show or hide LO code & K-level hints before submitting"
-            >
-              {showHints ? (
-                <Eye className="h-3.5 w-3.5" />
-              ) : (
-                <EyeOff className="h-3.5 w-3.5" />
-              )}
-              <span>{showHints ? "Hints On" : "Hints Off"}</span>
-            </button>
+            {/* Toggle LO & K-Level Hints (for Practice & Mock Exam tabs) */}
+            {activeTab !== "sample_exams" && (
+              <button
+                type="button"
+                onClick={() => setShowHints((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                  showHints
+                    ? "border-sage-300 bg-sage-50 text-sage-800"
+                    : "border-cream-300 bg-white text-charcoal-600 hover:bg-cream-100"
+                }`}
+                title="Show or hide LO code & K-level hints before submitting"
+              >
+                {showHints ? (
+                  <Eye className="h-3.5 w-3.5" />
+                ) : (
+                  <EyeOff className="h-3.5 w-3.5" />
+                )}
+                <span>{showHints ? "Hints On" : "Hints Off"}</span>
+              </button>
+            )}
 
-            {/* Missed LOs Tracker & Retest Button */}
+            {/* Missed LOs Tracker & Retest Button (Shared across Practice, Mock Exam & Official Sample Exams) */}
             <div className="inline-flex items-center rounded-lg border border-cream-300 bg-white overflow-hidden">
               <button
                 type="button"
@@ -390,13 +411,15 @@ export function ExamSimulator({
               <button
                 type="button"
                 disabled={missedLOs.length === 0 || generating || !syllabus}
-                onClick={() =>
+                onClick={() => {
+                  setActiveTab("practice");
+                  setMode("practice");
                   void runGenerate({
                     overrideMode: "practice",
                     overrideScope: "missed_los",
                     overrideCount: Math.min(Math.max(missedLOs.length * 2, 3), 10),
-                  })
-                }
+                  });
+                }}
                 className="border-l border-cream-300 bg-sage-50 px-2.5 py-1.5 text-[11px] font-semibold text-sage-800 hover:bg-sage-100 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
               >
                 Retest Missed LOs
@@ -405,8 +428,9 @@ export function ExamSimulator({
           </div>
         </div>
 
-        {/* Filters + Primary Generate CTA */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Filters + Primary Generate CTA (Practice & Mock Exam tabs only) */}
+        {activeTab !== "sample_exams" && (
+          <div className="flex flex-wrap items-center gap-2">
           {mode === "practice" ? (
             <>
               <select
@@ -513,10 +537,14 @@ export function ExamSimulator({
               </button>
             </div>
           )}
-        </div>
+          </div>
+        )}
 
         {/* Mock Exam Live Status & Countdown Timer Bar */}
-        {activeSetMode === "mock_exam" && questions.length > 0 && !examSummary && (
+        {activeTab !== "sample_exams" &&
+          activeSetMode === "mock_exam" &&
+          questions.length > 0 &&
+          !examSummary && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cream-300 bg-cream-100/80 px-3 py-2">
             <div className="flex items-center gap-3">
               <div
@@ -571,21 +599,25 @@ export function ExamSimulator({
           <MissedLOsPanel
             items={missedLOs}
             onClose={() => setMissedPanelOpen(false)}
-            onRetestAll={() =>
+            onRetestAll={() => {
+              setActiveTab("practice");
+              setMode("practice");
               void runGenerate({
                 overrideMode: "practice",
                 overrideScope: "missed_los",
                 overrideCount: Math.min(Math.max(missedLOs.length * 2, 3), 10),
-              })
-            }
-            onRetestSingle={(loCode) =>
+              });
+            }}
+            onRetestSingle={(loCode) => {
+              setActiveTab("practice");
+              setMode("practice");
               void runGenerate({
                 overrideMode: "practice",
                 overrideScope: "missed_los",
                 overrideLoCodes: [loCode],
                 overrideCount: 3,
-              })
-            }
+              });
+            }}
             onJumpToSection={(secId) => {
               onJumpToSection(secId);
               setMissedPanelOpen(false);
@@ -605,6 +637,24 @@ export function ExamSimulator({
 
       {/* Scrollable Exam Workspace Body */}
       <div className="flex-1 overflow-y-auto px-4 py-5 md:px-6 space-y-5">
+        {activeTab === "sample_exams" ? (
+          <SampleExamTab
+            syllabusLoaded={Boolean(syllabus)}
+            onRefreshMissedLOs={onRefreshMissedLOs}
+            onJumpToSection={onJumpToSection}
+            retestingMissed={generating}
+            onRetestMissedLOs={() => {
+              setActiveTab("practice");
+              setMode("practice");
+              void runGenerate({
+                overrideMode: "practice",
+                overrideScope: "missed_los",
+                overrideCount: Math.min(Math.max(missedLOs.length * 2, 3), 10),
+              });
+            }}
+          />
+        ) : (
+          <>
         {!llmConfigured && syllabus && (
           <div className="flex items-start gap-2.5 rounded-xl border border-amberwarm-200 bg-amberwarm-50 px-4 py-3 text-xs text-amberwarm-700">
             <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
@@ -975,34 +1025,84 @@ export function ExamSimulator({
           !generating &&
           (activeSetMode === "practice" || examSummary !== null) && (
             <div className="space-y-4">
-              {questions.map((q, idx) => (
-                <QuestionCard
-                  key={q.question_id}
-                  index={idx}
-                  total={questions.length}
-                  question={q}
-                  mode={activeSetMode}
-                  selectedOption={selections[q.question_id] ?? null}
-                  onSelectOption={(opt) =>
-                    setSelections((prev) => ({
-                      ...prev,
-                      [q.question_id]: opt,
-                    }))
+              {/* All / Failed Only Filter Toggle on Post-Submission Mock Exam Review */}
+              {examSummary !== null && activeSetMode === "mock_exam" && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    className="inline-flex rounded-xl border border-cream-300 bg-cream-50 p-0.5"
+                    role="group"
+                    aria-label="Filter mock exam review items"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setMockReviewFilter("all")}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                        mockReviewFilter === "all"
+                          ? "bg-charcoal-900 text-cream-50 shadow-sm"
+                          : "text-charcoal-600 hover:text-charcoal-900"
+                      }`}
+                    >
+                      All ({examSummary.total_questions})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMockReviewFilter("failed")}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                        mockReviewFilter === "failed"
+                          ? "bg-terracotta-500 text-white shadow-sm"
+                          : "text-charcoal-600 hover:text-charcoal-900"
+                      }`}
+                    >
+                      Failed Only ({examSummary.incorrect_count})
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-charcoal-500">
+                    Click <strong>Check in Syllabus</strong> on any failed item to jump straight to
+                    the exact syllabus section.
+                  </span>
+                </div>
+              )}
+
+              {questions
+                .map((q, idx) => ({ q, idx }))
+                .filter(({ q }) => {
+                  if (
+                    examSummary !== null &&
+                    activeSetMode === "mock_exam" &&
+                    mockReviewFilter === "failed"
+                  ) {
+                    return !resultsById[q.question_id]?.is_correct;
                   }
-                  showHints={showHints}
-                  flagged={Boolean(flagged[q.question_id])}
-                  onToggleFlag={() =>
-                    setFlagged((prev) => ({
-                      ...prev,
-                      [q.question_id]: !prev[q.question_id],
-                    }))
-                  }
-                  result={resultsById[q.question_id]}
-                  onSubmitSingle={() => void handleSubmitSingle(q.question_id)}
-                  submitting={submittingId === q.question_id}
-                  onLocateInReviewer={onLocateInReviewer}
-                />
-              ))}
+                  return true;
+                })
+                .map(({ q, idx }) => (
+                  <QuestionCard
+                    key={q.question_id}
+                    index={idx}
+                    total={questions.length}
+                    question={q}
+                    mode={activeSetMode}
+                    selectedOption={selections[q.question_id] ?? null}
+                    onSelectOption={(opt) =>
+                      setSelections((prev) => ({
+                        ...prev,
+                        [q.question_id]: opt,
+                      }))
+                    }
+                    showHints={showHints}
+                    flagged={Boolean(flagged[q.question_id])}
+                    onToggleFlag={() =>
+                      setFlagged((prev) => ({
+                        ...prev,
+                        [q.question_id]: !prev[q.question_id],
+                      }))
+                    }
+                    result={resultsById[q.question_id]}
+                    onSubmitSingle={() => void handleSubmitSingle(q.question_id)}
+                    submitting={submittingId === q.question_id}
+                    onLocateInReviewer={onLocateInReviewer}
+                  />
+                ))}
 
               {/* Quick Generate Another Set Footer */}
               {submittedCount === questions.length && (
@@ -1020,6 +1120,8 @@ export function ExamSimulator({
               )}
             </div>
           )}
+          </>
+        )}
       </div>
     </div>
   );

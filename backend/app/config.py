@@ -46,12 +46,14 @@ class Settings(BaseSettings):
 
     # Storage paths (inside backend/)
     uploads_dir: Path = BACKEND_DIR / "uploads"
+    sample_exams_dir: Path = BACKEND_DIR / "uploads" / "sample_exams"
     data_dir: Path = BACKEND_DIR / "data"
     faiss_dir: Path = BACKEND_DIR / "data" / "faiss_index"
     sqlite_path: Path = BACKEND_DIR / "data" / "workbench.sqlite"
 
     def ensure_dirs(self) -> None:
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        self.sample_exams_dir.mkdir(parents=True, exist_ok=True)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.faiss_dir.mkdir(parents=True, exist_ok=True)
 

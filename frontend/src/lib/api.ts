@@ -6,6 +6,11 @@ import type {
   GenerateQuestionsResponse,
   MissedLOsResponse,
   OptionKey,
+  SampleExamDetailResponse,
+  SampleExamListResponse,
+  SampleExamOptionKey,
+  SampleExamSubmitResponse,
+  SampleExamUploadResponse,
   SearchResponse,
   SectionsResponse,
   SectionSummary,
@@ -159,4 +164,77 @@ export async function clearMissedLO(loCode: string): Promise<void> {
 export async function resetMissedLOs(): Promise<void> {
   const res = await fetch(`${API_BASE}/missed-los/reset`, { method: "POST" });
   await handleResponse(res);
+}
+
+// ---------------------------------------------------------------------------
+// Official Sample Exams API
+// ---------------------------------------------------------------------------
+
+export async function uploadSampleExam(
+  title: string,
+  questionsPdf: File,
+  answersPdf: File
+): Promise<SampleExamUploadResponse> {
+  const form = new FormData();
+  form.append("title", title);
+  form.append("questions_pdf", questionsPdf);
+  form.append("answers_pdf", answersPdf);
+  const res = await fetch(`${API_BASE}/api/sample-exams/upload`, {
+    method: "POST",
+    body: form,
+  });
+  return handleResponse<SampleExamUploadResponse>(res);
+}
+
+export async function fetchSampleExams(): Promise<SampleExamListResponse> {
+  const res = await fetch(`${API_BASE}/api/sample-exams`, { cache: "no-store" });
+  return handleResponse<SampleExamListResponse>(res);
+}
+
+export async function fetchSampleExamDetail(
+  examId: string
+): Promise<SampleExamDetailResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/sample-exams/${encodeURIComponent(examId)}`,
+    { cache: "no-store" }
+  );
+  return handleResponse<SampleExamDetailResponse>(res);
+}
+
+export async function submitSampleExam(
+  examId: string,
+  payload: {
+    answers: Array<{
+      question_id?: string;
+      question_number?: number;
+      selected_option?: string | null;
+      selected_options?: SampleExamOptionKey[];
+    }>;
+    elapsed_seconds?: number | null;
+  }
+): Promise<SampleExamSubmitResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/sample-exams/${encodeURIComponent(examId)}/submit`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse<SampleExamSubmitResponse>(res);
+}
+
+export async function deleteSampleExam(examId: string): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/api/sample-exams/${encodeURIComponent(examId)}`,
+    { method: "DELETE" }
+  );
+  await handleResponse(res);
+}
+
+export function getSampleExamPageImageUrl(
+  examId: string,
+  pageNumber: number
+): string {
+  return `${API_BASE}/api/sample-exams/${encodeURIComponent(examId)}/page-image/${pageNumber}`;
 }
