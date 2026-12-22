@@ -717,3 +717,193 @@ def test_quote_verification_retry_recovery_and_skipped_items_refusal(
     assert "not found verbatim" in ref_data["skipped_items"][0]["reason"].lower()
 
 
+def test_gemini_transient_backoff_fallback_and_503_handling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify Gemini transient 503/429 exponential backoff, model fallback, and clean HTTP 503."""
+    import logging
+    import types
+
+    import app.llm_client as llm_mod
+    import app.main as main_mod
+    from app.config import Settings
+    from app.llm_client import (
+        GEMINI_UNAVAILABLE_USER_MESSAGE,
+        LLMServiceUnavailableError,
+        StrictLLMClient,
+    )
+
+    class FakeGemini503Error(Exception):
+        def __init__(self, code: int = 503, message: str = "503 UNAVAILABLE: high demand") -> None:
+            super().__init__(message)
+            self.code = code
+
+    # Configure isolated Gemini settings (primary + fallback, deduplicated)
+    monkeypatch.setattr(llm_mod.settings, "llm_provider", "gemini")
+    monkeypatch.setattr(llm_mod.settings, "openai_api_key", "")
+    monkeypatch.setattr(llm_mod.settings, "gemini_api_key", "AIza-SECRET-TEST-KEY-9999")
+    monkeypatch.setattr(llm_mod.settings, "gemini_model", "gemini-2.5-flash")
+    monkeypatch.setattr(
+        llm_mod.settings,
+        "gemini_fallback_models",
+        "gemini-2.5-flash, gemini-2.5-flash-lite",
+    )
+
+    # Verify ordered deduplication of candidate models
+    assert llm_mod.settings.gemini_candidate_models == [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+    ]
+    custom_s = Settings(
+        gemini_model="gemini-2.5-pro",
+        gemini_fallback_models="gemini-2.5-flash, gemini-2.5-pro, gemini-2.5-flash-lite",
+    )
+    assert custom_s.gemini_candidate_models == [
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+    ]
+
+    # ------------------------------------------------------------------
+    # (a) Transient 503 recovering on retry with the primary model
+    # ------------------------------------------------------------------
+    sleeps_a: list[float] = []
+    calls_a: list[str] = []
+
+    class RecoverPrimaryModels:
+        def generate_content(self, model: str, contents: str, config: Any) -> Any:
+            calls_a.append(model)
+            if len(calls_a) <= 2:
+                raise FakeGemini503Error(503, "503 UNAVAILABLE: model experiencing high demand")
+            return types.SimpleNamespace(text='{"ok": true, "model": "' + model + '"}')
+
+    client_a = StrictLLMClient(
+        sleep_fn=sleeps_a.append,
+        jitter_fn=lambda: 0.25,
+    )
+    monkeypatch.setattr(
+        client_a,
+        "_build_gemini_client",
+        lambda: types.SimpleNamespace(models=RecoverPrimaryModels()),
+    )
+
+    result_a = client_a.generate_json("sys", "user")
+    assert result_a == {"ok": True, "model": "gemini-2.5-flash"}
+    assert calls_a == ["gemini-2.5-flash", "gemini-2.5-flash", "gemini-2.5-flash"]
+    assert sleeps_a == [2.25, 4.25]  # 2s + jitter, then 4s + jitter
+
+    # ------------------------------------------------------------------
+    # (b) Persistent 503 on primary -> logs fallback & succeeds on fallback model
+    # ------------------------------------------------------------------
+    sleeps_b: list[float] = []
+    calls_b: list[str] = []
+
+    class FallbackSuccessModels:
+        def generate_content(self, model: str, contents: str, config: Any) -> Any:
+            calls_b.append(model)
+            if model == "gemini-2.5-flash":
+                raise FakeGemini503Error(503, "503 UNAVAILABLE: high demand")
+            return types.SimpleNamespace(text='{"recovered_via": "' + model + '"}')
+
+    client_b = StrictLLMClient(
+        sleep_fn=sleeps_b.append,
+        jitter_fn=lambda: 0.1,
+    )
+    monkeypatch.setattr(
+        client_b,
+        "_build_gemini_client",
+        lambda: types.SimpleNamespace(models=FallbackSuccessModels()),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="app.llm_client"):
+        result_b = client_b.generate_json("sys", "user")
+
+    assert result_b == {"recovered_via": "gemini-2.5-flash-lite"}
+    # Primary tried initial + 3 retries (4 calls), then fallback succeeded on 1st call
+    assert calls_b == [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+    ]
+    assert sleeps_b == [2.1, 4.1, 8.1]  # Exact 2s, 4s, 8s exponential backoff + jitter
+    assert any("falling back to 'gemini-2.5-flash-lite'" in rec.message for rec in caplog.records)
+
+    # ------------------------------------------------------------------
+    # (c) All models fail -> LLMServiceUnavailableError -> FastAPI HTTP 503 clean message
+    # ------------------------------------------------------------------
+    sleeps_c: list[float] = []
+    calls_c: list[str] = []
+
+    class AllFailModels:
+        def generate_content(self, model: str, contents: str, config: Any) -> Any:
+            calls_c.append(model)
+            if model == "gemini-2.5-flash":
+                raise FakeGemini503Error(
+                    503,
+                    "{'error': {'code': 503, 'status': 'UNAVAILABLE', 'key': 'AIza-SECRET-TEST-KEY-9999'}}",
+                )
+            raise FakeGemini503Error(
+                429,
+                "{'error': {'code': 429, 'status': 'RESOURCE_EXHAUSTED'}}",
+            )
+
+    client_c = StrictLLMClient(
+        sleep_fn=sleeps_c.append,
+        jitter_fn=lambda: 0.0,
+    )
+    monkeypatch.setattr(
+        client_c,
+        "_build_gemini_client",
+        lambda: types.SimpleNamespace(models=AllFailModels()),
+    )
+
+    with pytest.raises(LLMServiceUnavailableError) as exc_info:
+        client_c.generate_json("sys", "user")
+
+    assert str(exc_info.value) == GEMINI_UNAVAILABLE_USER_MESSAGE
+    assert "AIza-SECRET" not in str(exc_info.value)
+    assert "RESOURCE_EXHAUSTED" not in str(exc_info.value)
+    assert calls_c.count("gemini-2.5-flash") == 4
+    assert calls_c.count("gemini-2.5-flash-lite") == 4
+    assert sleeps_c == [2.0, 4.0, 8.0, 2.0, 4.0, 8.0]
+
+    # Verify FastAPI /generate-questions returns HTTP 503 with clean user-friendly detail
+    test_db = WorkbenchDB(db_path=tmp_path / "gemini503.sqlite")
+    test_store = SyllabusVectorStore(index_dir=tmp_path / "gemini503_faiss")
+    pdf_path = _create_synthetic_istqb_pdf(tmp_path / "gemini503_sample.pdf")
+
+    monkeypatch.setattr(main_mod, "db", test_db)
+    monkeypatch.setattr(main_mod, "vector_store", test_store)
+    monkeypatch.setattr(main_mod, "llm_client", client_c)
+    monkeypatch.setattr(main_mod.settings, "embedding_provider", "local")
+    monkeypatch.setattr(main_mod.settings, "uploads_dir", tmp_path / "uploads")
+
+    api_client = TestClient(main_mod.app)
+    with pdf_path.open("rb") as f:
+        up_resp = api_client.post(
+            "/upload", files={"file": ("ISTQB_CTFL_v4.0.1.pdf", f, "application/pdf")}
+        )
+    assert up_resp.status_code == 200
+
+    resp_503 = api_client.post(
+        "/generate-questions",
+        json={
+            "scope": "section",
+            "section_id": "1.1.2",
+            "count": 1,
+            "k_level": "K2",
+            "mode": "practice",
+        },
+    )
+    assert resp_503.status_code == 503
+    detail = resp_503.json()["detail"]
+    assert detail == GEMINI_UNAVAILABLE_USER_MESSAGE
+    assert "AIza-SECRET" not in detail
+    assert "'error'" not in detail
+
+
+

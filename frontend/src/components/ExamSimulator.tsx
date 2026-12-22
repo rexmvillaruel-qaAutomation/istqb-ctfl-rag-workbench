@@ -17,8 +17,10 @@ import {
   ShieldCheck,
   Sparkles,
   Target,
+  X,
 } from "lucide-react";
 import {
+  ApiError,
   clearMissedLO,
   generateQuestions,
   resetMissedLOs,
@@ -98,6 +100,14 @@ export function ExamSimulator({
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [submittingExam, setSubmittingExam] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
+  const [canRetryGenerate, setCanRetryGenerate] = useState<boolean>(false);
+  const lastGenerateOptsRef = useRef<{
+    overrideMode?: ExamMode;
+    overrideScope?: QuestionScope;
+    overrideLoCodes?: string[];
+    overrideCount?: number;
+  } | undefined>(undefined);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
 
   // 60-minute countdown for Mock Exam Mode
@@ -182,6 +192,9 @@ export function ExamSimulator({
 
     setGenerating(true);
     setError(null);
+    setErrorStatus(null);
+    setCanRetryGenerate(false);
+    lastGenerateOptsRef.current = opts;
     setSkippedItems([]);
     setConfirmSubmitOpen(false);
     setMissedPanelOpen(false);
@@ -214,6 +227,8 @@ export function ExamSimulator({
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to generate practice questions.");
+      setErrorStatus(err instanceof ApiError ? err.status : null);
+      setCanRetryGenerate(true);
     } finally {
       setGenerating(false);
     }
@@ -606,9 +621,55 @@ export function ExamSimulator({
         )}
 
         {error && (
-          <div className="flex items-start gap-2.5 rounded-xl border border-terracotta-200 bg-terracotta-50 px-4 py-3 text-xs text-terracotta-700">
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-            <span className="leading-relaxed">{error}</span>
+          <div
+            role="alert"
+            className={`flex flex-wrap items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs shadow-sm ${
+              errorStatus === 503
+                ? "border-amberwarm-200 bg-amberwarm-50 text-amberwarm-700"
+                : "border-terracotta-200 bg-terracotta-50 text-terracotta-700"
+            }`}
+          >
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              {errorStatus === 503 ? (
+                <Clock className="h-4 w-4 shrink-0 mt-0.5 text-amberwarm-700" />
+              ) : (
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              )}
+              <div className="space-y-0.5 min-w-0">
+                {errorStatus === 503 && (
+                  <p className="font-semibold text-charcoal-900">
+                    Temporary High Demand (503)
+                  </p>
+                )}
+                <p className="leading-relaxed">{error}</p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {canRetryGenerate && (
+                <button
+                  type="button"
+                  disabled={generating}
+                  onClick={() => void runGenerate(lastGenerateOptsRef.current)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-cream-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-charcoal-800 hover:bg-cream-100 disabled:opacity-50 transition-colors"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Retry</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setErrorStatus(null);
+                  setCanRetryGenerate(false);
+                }}
+                className="rounded-md p-1 text-charcoal-500 hover:bg-black/5 hover:text-charcoal-800 transition-colors"
+                aria-label="Dismiss error"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
 

@@ -28,6 +28,7 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
+    gemini_fallback_models: str = "gemini-2.5-flash,gemini-2.5-flash-lite"
     gemini_embedding_model: str = "gemini-embedding-001"
 
     # Embedding mode
@@ -57,6 +58,19 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def gemini_candidate_models(self) -> list[str]:
+        """Ordered, deduplicated Gemini model chain: primary GEMINI_MODEL then GEMINI_FALLBACK_MODELS."""
+        raw_models = [self.gemini_model] + self.gemini_fallback_models.split(",")
+        candidates: list[str] = []
+        seen: set[str] = set()
+        for item in raw_models:
+            name = item.strip()
+            if name and name not in seen:
+                seen.add(name)
+                candidates.append(name)
+        return candidates
 
     @property
     def active_llm_provider(self) -> str | None:

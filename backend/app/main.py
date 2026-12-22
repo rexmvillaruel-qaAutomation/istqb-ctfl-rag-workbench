@@ -15,7 +15,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.chunker import chunk_syllabus_sections
 from app.config import settings
 from app.database import db, utc_now_iso
-from app.llm_client import LLMGenerationError, LLMNotConfiguredError, llm_client
+from app.llm_client import (
+    LLMGenerationError,
+    LLMNotConfiguredError,
+    LLMServiceUnavailableError,
+    llm_client,
+)
 from app.models import (
     AppStatusResponse,
     ChapterNode,
@@ -304,7 +309,7 @@ def explain_section(req: ExplainSectionRequest) -> ExplainSectionResponse:
             user_question=req.user_question,
         )
         return ExplainSectionResponse(**result)
-    except LLMNotConfiguredError as exc:
+    except (LLMNotConfiguredError, LLMServiceUnavailableError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -341,7 +346,7 @@ def generate_questions(req: GenerateQuestionsRequest) -> GenerateQuestionsRespon
             llm=llm_client,
             req=effective_req,
         )
-    except LLMNotConfiguredError as exc:
+    except (LLMNotConfiguredError, LLMServiceUnavailableError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
